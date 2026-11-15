@@ -347,8 +347,14 @@ class ChromaDBImpl(VectorDBBase):
 
     async def close(self) -> None:
         """关闭数据库连接并清理资源"""
-        if self._initialized:
-            self._collections.clear()
+        async with self._init_lock:
+            client = self._client
             self._client = None
+            self._collections.clear()
             self._initialized = False
+            if client is not None:
+                try:
+                    await asyncio.to_thread(client.close)
+                except Exception as e:
+                    logger.error(f"关闭 ChromaDB 连接失败: {e}")
             logger.info("ChromaDB 连接已关闭")
