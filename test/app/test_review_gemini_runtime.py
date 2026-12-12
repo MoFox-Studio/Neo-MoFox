@@ -13,7 +13,7 @@ import pytest
 from src.app.runtime.bot import Bot
 from src.app.runtime.exceptions import BotShutdownError
 from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
-from src.core.managers.llm_runtime import preflight_provider
+from src.core.managers.llm_provider import preflight_provider
 from src.kernel.concurrency import TaskManager
 from src.kernel.llm.model_client import gemini_client
 from src.kernel.llm.types import ModelSet

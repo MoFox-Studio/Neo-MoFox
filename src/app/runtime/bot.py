@@ -522,40 +522,11 @@ class Bot:
         self.ui.update_phase_status("云端遥测", "已初始化")
 
     async def _preflight_llm_providers(self) -> None:
-        """可选地探测模型提供商，记录连接情况；探测失败不阻止启动。
+        """在配置和日志就绪后执行可选的 LLM 启动预检。"""
+        from .llm_preflight import run_llm_preflight
 
-        由初始化阶段调用，不掌握供应商协议或资源机制的完整认证；
-        该方法是预检性质，仅报告配置覆盖的模型数量和分组。
-        """
         assert self.config is not None
-        if not self.config.bot.llm_preflight_check:
-            self.ui.update_phase_status("LLM 预检", "已跳过")
-            return
-
-        assert self.logger is not None
-        from src.core.config import get_model_config
-        from src.core.managers.llm_runtime import preflight_llm_providers
-
-        self.ui.update_phase_status("LLM 预检", "进行中...")
-        results = await preflight_llm_providers(
-            get_model_config(),
-            timeout=float(self.config.bot.llm_preflight_timeout or 5.0),
-            trust_env=self.config.advanced.trust_env,
-        )
-        if not results:
-            self.logger.warning("LLM 预检: 未配置任何 API 提供商")
-            self.ui.update_phase_status("LLM 预检", "无配置")
-            return
-        for result in results:
-            if result.status == "unverified":
-                self.logger.warning(f"LLM 预检: {result.detail}")
-            else:
-                self.logger.info(f"LLM 预检: {result.detail}")
-        self.logger.info(
-            f"LLM 预检: 有效配置覆盖 {sum(result.covered_models for result in results)} 项、"
-            f"{sum(result.groups for result in results)} 组；不验证生成能力"
-        )
-        self.ui.update_phase_status("LLM 预检", "已完成")
+        await run_llm_preflight(self.config, ui=self.ui, logger=self.logger)
 
     def _check_http_security(self, host: str, api_keys: list[str]) -> None:
         """检查 HTTP 服务器安全配置

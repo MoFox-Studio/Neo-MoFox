@@ -33,7 +33,7 @@ async def main() -> None:
     with (
         patch.object(llm_api, "get_model_config", return_value=config),
         patch.object(llm_api, "get_core_config", return_value=core_config),
-        patch("src.core.managers.llm_runtime.get_model_lister", return_value=OfflineLister()),
+        patch("src.core.managers.llm_provider.get_model_lister", return_value=OfflineLister()),
     ):
         models = await llm_api.list_provider_models("offline-catalog", timeout=1.0)
     for model in models:

@@ -1,12 +1,10 @@
-"""准备模型供应商配置，并调用内核的清单与非生成探测能力。
+"""为单个 LLM 供应商查询模型清单或执行非生成预检。
 
-本模块只处理领域配置选择、合并及测活失败隔离，不构造 SDK、HTTP 请求或客户端池。
-清单与探测产生的临时资源由内核负责关闭。
+复用领域配置的查找、合并和密钥轮询；探测中的普通失败按条目隔离。
+批量调度和结果展示由 App 负责，协议和临时资源由内核负责。
 """
 from __future__ import annotations
 
-import asyncio
-from dataclasses import replace
 from typing import Any
 
 from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
@@ -95,27 +93,3 @@ async def preflight_provider(
             "unverified", f"提供商预检失败 ({type(error).__name__})，未验证",
         ))
     return results
-
-
-async def preflight_llm_providers(
-    model_config: ModelConfig, *, timeout: float, trust_env: bool,
-) -> list[ProviderProbeResult]:
-    """并行检查领域配置中的提供商，不让一项普通失败阻断启动。
-
-    Args:
-        model_config: 已加载的配置，不在本入口读取真实配置文件。
-        timeout: 传给技术能力的每组探测上限秒数。
-        trust_env: provider-only 输入的全局代理配置。
-
-    Returns:
-        按配置顺序展开的安全结果；没有提供商时返回空列表。外部取消传播。
-    """
-    groups = await asyncio.gather(*(
-        preflight_provider(model_config, provider, timeout=timeout, trust_env=trust_env)
-        for provider in model_config.api_providers
-    ))
-    return [
-        replace(result, detail=f"提供商 {provider_index}: {result.detail}")
-        for provider_index, group in enumerate(groups, 1)
-        for result in group
-    ]

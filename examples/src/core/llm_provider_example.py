@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from src.core.config.model_config import APIProviderSection, ModelConfig  # noqa: E402
-from src.core.managers.llm_runtime import preflight_llm_providers  # noqa: E402
+from src.core.managers.llm_provider import preflight_provider  # noqa: E402
 from src.kernel.llm import LLMProviderUnavailableError  # noqa: E402
 from src.kernel.llm.model_client.provider_probe import (  # noqa: E402
     ProviderProbeResult,
@@ -43,9 +43,9 @@ async def main() -> None:
     config = ModelConfig(api_providers=[APIProviderSection(
         name="offline", api_key="unused-offline-key", client_type="gemini",
     )], models=[])
-    # 正常测活复用 registry 的模型列表实现；替换领域入口保持本示例完全离线。
-    with patch("src.core.managers.llm_runtime.get_provider_probe", offline_probe):
-        results = await preflight_llm_providers(config, timeout=1, trust_env=False)
+    # 仅替换探测器选择，单供应商配置仍由 Core 准备。
+    with patch("src.core.managers.llm_provider.get_provider_probe", offline_probe):
+        results = await preflight_provider(config, config.get_provider("offline"), timeout=1, trust_env=False)
     for result in results:
         print(result.status, result.detail)
     # 未知类型在选择探测器时即被拒绝，不会访问供应商。

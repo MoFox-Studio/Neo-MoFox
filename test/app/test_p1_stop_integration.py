@@ -305,7 +305,7 @@ async def test_preflight_results_use_project_logger_contract(
     monkeypatch.setattr(logger, "_log", record)
     monkeypatch.setattr("src.core.config.get_model_config", lambda: object())
     monkeypatch.setattr(
-        "src.core.managers.llm_runtime.preflight_llm_providers",
+        "src.app.runtime.llm_preflight.preflight_llm_providers",
         AsyncMock(return_value=[
             ProviderProbeResult("unverified", "offline unverified"),
             ProviderProbeResult("available", "offline available", covered_models=1, groups=1),

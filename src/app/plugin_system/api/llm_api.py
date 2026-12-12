@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.app.plugin_system.types import ProviderModelInfo
 from src.core.config import get_core_config, get_model_config
-from src.core.managers.llm_runtime import list_provider_models as _list_provider_models
+from src.core.managers.llm_provider import list_provider_models as _list_provider_models
 from src.kernel.llm import (
     EmbeddingRequest,
     LLMContextManager,

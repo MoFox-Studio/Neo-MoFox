@@ -14,7 +14,7 @@ from src.app.runtime import bot as bot_module
 from src.app.runtime.bot import Bot
 from src.app.runtime.exceptions import BotShutdownError
 from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
-from src.core.managers.llm_runtime import preflight_provider
+from src.core.managers.llm_provider import preflight_provider
 from src.kernel import db
 
 

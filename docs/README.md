@@ -28,7 +28,7 @@
 - [db](./db/README.md)
 - [event](./event/README.md)
 - [llm](./llm/README.md)
-- [LLM 运行时技术边界](./llm/model_client/provider_probe.md)：领域预检、供应商机制与默认资源所有权。
+- [LLM 启动预检](./app/runtime.md)与[供应商探测](./llm/model_client/provider_probe.md)：App 批量调度、Core 单供应商配置准备和 Kernel 默认资源所有权。
 - [LLM 模型列表公共能力](./llm/model_client/model_listing.md)：统一列表 API、适配器差异与测活边界。
 - [logger](./logger/README.md)
 - [scheduler](./scheduler/README.md)

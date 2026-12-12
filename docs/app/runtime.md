@@ -11,6 +11,7 @@
 ## 关键文件
 
 - src/app/runtime/bot.py: 生命周期主协调器 Bot。
+- src/app/runtime/llm_preflight.py: LLM 启动预检的开关、并发调度、日志和界面状态。
 - src/app/runtime/command_parser.py: 交互命令读取与执行。
 - src/app/runtime/console_ui.py: 控制台可视化输出与进度显示。
 - src/app/runtime/signal_handler.py: SIGINT/SIGTERM 处理和强退策略。
@@ -30,7 +31,7 @@ Bot.initialize() 采用单条进度链路，按阶段推进。
 
 - 配置系统：加载 core/model 配置。
 - 日志系统：初始化 logger。
-- LLM 预检：按配置安排 core 的通用非生成探测，只消费安全结果与覆盖计数；协议、SDK、认证和资源由 kernel 能力处理，见 [技术边界](../llm/model_client/provider_probe.md)。
+- LLM 预检：`run_llm_preflight()` 在开关关闭时直接显示“已跳过”，不再获取模型配置。启用时，`preflight_llm_providers()` 并发调用 Core 的单供应商入口，按配置顺序汇总安全诊断和覆盖计数。普通预检失败不阻断启动，取消继续传播。`llm_preflight_timeout` 是每组预算，配置为 `0` 时沿用历史值 `5` 秒。见[技术边界](../llm/model_client/provider_probe.md)和[离线示例](../../examples/src/app/runtime/llm_preflight_example.py)。
 - 事件总线、任务管理器、调度器、WatchDog。
 - 数据库与 schema 对齐。
 - 向量数据库、JSON 存储初始化。

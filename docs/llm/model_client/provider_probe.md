@@ -4,13 +4,14 @@
 
 ## 职责与调用链
 
-- Bot 只决定何时执行预检、显示状态、停止来源并等待活动任务，再调用默认资源回收。
-- `src/core/managers/llm_runtime.py` 负责领域提供商选择和有效配置准备，复用 `ModelConfig.get_model_set_by_name()`；配置合并失败逐项返回未验证，不降级为默认成功。
-- `get_provider_probe(client_type)` 在技术分发边界选择测活能力；探测器接收普通技术条目，不读取 core/app 配置模型。OpenAI、Responses、Anthropic 与 Gemini 的测活通过 registry 复用对应的模型列表实现；公开列表入口则由 `ModelClientRegistry.list_models_for_model()` 按实际注入的客户端能力分发，详见[模型列表公共能力](./model_listing.md)。
+- Bot 在配置和日志就绪后调用 `src/app/runtime/llm_preflight.py` 的 `run_llm_preflight()`。该模块判断预检开关，通过 `preflight_llm_providers()` 并发调用单供应商入口，按配置顺序记录结果并更新界面。停机时仍由 Bot 等待活动任务退出后安排默认资源回收。
+- `src/core/managers/llm_provider.py` 的 `preflight_provider()` 为单个供应商准备输入。需要模型条目时复用 `ModelConfig.get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
+- `get_provider_probe(client_type)` 选择测活能力；探测器只接收技术条目，不读取 Core 或 App 配置。OpenAI、Responses、Anthropic 与 Gemini 的测活复用相应的模型列表实现。
+- 插件查询完整清单时，`llm_api.list_provider_models()` 直接委托 Core 的 `list_provider_models()`，不经过启动预检。后者先用 `get_model_lister(client_type)` 确认默认适配器支持清单，再获取密钥。持有自定义注册表的调用方可用 `ModelClientRegistry.list_models_for_model()` 按注入的客户端分发，详见[模型列表公共能力](./model_listing.md)。
 - 测活只检查首个响应，不收集或报告完整模型清单，也不发送生成请求。Gemini 使用官方 `google-genai` SDK 并设置 `page_size=1`；探测使用独占临时资源，不借用生成池。OpenAI 与 Anthropic 的 HTTP 状态仍可作为端点可达性信息，例如 403 说明收到服务端响应，但不证明认证、生成权限或配额可用。
 - Jev、Vertex AI 和无效 `client_type` 在请求前拒绝；已识别的 Bedrock 保留原有 legacy 测活路径，不代表它支持公共模型列表能力。
 
-轻量共享契约 `probe_contract.py` 不依赖 adapter，`provider_probe.py` 重导出同一类型。探测结果 `ProviderProbeResult` 仅含状态 `available/unverified/unsupported`、安全说明、模型覆盖数量、分组数量和条目／组序号；core 追加按配置顺序的 provider 序号，便于定位而不输出敏感名称。不返回 SDK、池、lease、凭据、URL、模型清单或响应原文。`available` 仅说明该非生成探测完成，不保证模型生成、认证配额或计费可用。
+轻量共享契约 `probe_contract.py` 不依赖 adapter，`provider_probe.py` 重导出同一类型。探测结果 `ProviderProbeResult` 仅含状态 `available/unverified/unsupported`、安全说明、模型覆盖数量、分组数量和条目／组序号；App 的 `preflight_llm_providers()` 按配置顺序追加供应商序号，便于定位而不输出敏感名称。不返回 SDK、池、lease、凭据、URL、模型清单或响应原文。`available` 仅说明该非生成探测完成，不保证模型生成、认证配额或计费可用。
 
 列表入口不静默降级到其他协议，缺少列表能力时会明确报告不支持；HTTP/SDK 错误不会被伪装成空清单。启动测活对普通错误按既有条目隔离规则处理，取消继续传播。
 
@@ -28,4 +29,4 @@ Gemini 关闭仍为当前循环 idle-only。活动请求必须先完成响应关
 
 工具续轮的来源目标匹配由注册表技术入口负责，通用执行器不导入 Gemini codec。目标仍精确绑定 `api_provider + 规范化端点/版本 + model_identifier`，不放宽签名来源锁。SDK 异常的安全日志标记由错误归一化层产生，执行器不猜第三方包名。
 
-离线示例：`examples/src/core/llm_runtime_example.py`。该示例使用替身探测器，默认不联网；真实服务与维护者人工审核需另行执行。
+离线示例：[Core 单供应商预检](../../../examples/src/core/llm_provider_example.py)使用替身探测器；[App 批量预检](../../../examples/src/app/runtime/llm_preflight_example.py)演示按配置顺序汇总结果。两者均不读取真实配置或访问网络。
