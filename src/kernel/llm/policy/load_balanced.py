@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from typing import Any, NamedTuple
 
@@ -53,17 +54,41 @@ class LoadBalancedPolicy(Policy):
             latency_weight: 延迟权重
             penalty_weight: 失败惩罚权重
             usage_penalty_weight: 使用惩罚权重
+
+        Raises:
+            ValueError: 任一参数不是有限非负数时。
         """
+        params = {
+            "critical_penalty_multiplier": critical_penalty_multiplier,
+            "default_penalty_increment": default_penalty_increment,
+            "latency_weight": latency_weight,
+            "penalty_weight": penalty_weight,
+            "usage_penalty_weight": usage_penalty_weight,
+        }
+        for name, value in params.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是数值，收到: {value!r}"
+                )
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是有限数值，收到: {value!r}"
+                )
+            if value < 0:
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是非负数，收到: {value!r}"
+                )
+
         self._lock = threading.Lock()
         # 全局共享的模型使用统计
         self._model_usage: dict[str, ModelUsageStats] = {}
-        
+
         # 配置参数
-        self.critical_penalty_multiplier = critical_penalty_multiplier
-        self.default_penalty_increment = default_penalty_increment
-        self.latency_weight = latency_weight
-        self.penalty_weight = penalty_weight
-        self.usage_penalty_weight = usage_penalty_weight
+        self.critical_penalty_multiplier = float(critical_penalty_multiplier)
+        self.default_penalty_increment = float(default_penalty_increment)
+        self.latency_weight = float(latency_weight)
+        self.penalty_weight = float(penalty_weight)
+        self.usage_penalty_weight = float(usage_penalty_weight)
 
     def new_session(self, *, model_set: Any, request_name: str) -> PolicySession:
         if not isinstance(model_set, list) or not model_set:

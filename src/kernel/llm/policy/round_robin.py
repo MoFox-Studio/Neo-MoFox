@@ -13,7 +13,12 @@ from .base import ModelStep, Policy, PolicySession
 
 
 class RoundRobinPolicy(Policy):
-    """简单轮询：在 `model_set`（list[dict]）上循环选择。"""
+    """简单轮询：在 `model_set`（list[dict]）上循环选择。
+
+    当前无可配置参数；policy_params 为空字典或未配置即可。
+    未来新增参数时在此构造函数声明并校验（fail-fast），配置侧 policy_params
+    原样透传，无需改动其他层。
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
