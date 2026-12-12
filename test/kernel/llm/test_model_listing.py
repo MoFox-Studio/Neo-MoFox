@@ -542,6 +542,35 @@ async def test_anthropic_list_models_rejects_malformed_pages_and_bad_cursors(
         assert transport.closed
 
 
+@pytest.mark.parametrize(("alias", "field"), [
+    (" OPENAI ", "openai"), ("openai-response", "responses"), ("openai.responses", "responses"),
+    ("Anthropic", "anthropic"), ("google", "gemini"), ("gemini-v2", "gemini"),
+    ("amazon-bedrock", "bedrock"),
+])
+def test_lister_selection_agrees_for_default_and_injected_clients(alias: str, field: str) -> None:
+    """别名共用清单能力规则，已注入的实现不得被默认客户端覆盖。
+
+    Args:
+        alias: 传给两个清单入口的原始客户端类型。
+        field: 注册表中的规范字段名。
+    """
+    from unittest.mock import Mock
+
+    from src.kernel.llm.model_client.registry import get_model_lister
+
+    injected = Mock(spec=ModelLister)
+    registry = ModelClientRegistry(**{field: injected})
+    model = _entry(alias)
+    selected = registry.get_model_lister_for_model(model)
+    if field == "bedrock":
+        assert get_model_lister(alias) is None and selected is None
+    else:
+        assert type(get_model_lister(alias)) is type(get_model_lister(field))
+        assert selected is injected
+        setattr(registry, field, object())
+        assert registry.get_model_lister_for_model(model) is None
+
+
 @pytest.mark.asyncio
 async def test_registry_default_lister_dispatches_all_supported_types() -> None:
     """默认 registry 入口覆盖 OpenAI、Responses、Anthropic、Gemini 与 legacy。"""
