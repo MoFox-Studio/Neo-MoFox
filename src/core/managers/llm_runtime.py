@@ -16,26 +16,6 @@ from src.kernel.llm.model_client.registry import get_model_lister
 from src.kernel.llm.model_client.provider_probe import ProviderProbeResult, get_provider_probe
 
 
-def _provider_transport_entry(
-    provider: APIProviderSection, *, key: str, trust_env: bool,
-) -> dict[str, Any]:
-    """准备不含模型级覆盖项的供应商默认传输配置。
-
-    Args:
-        provider: 提供客户端类型、服务地址和默认超时的供应商配置。
-        key: 本次请求使用的 API 密钥；匿名测活时可传空字符串。
-        trust_env: 是否使用环境中的代理等 HTTP 设置。
-    """
-    return {
-        "api_provider": provider.name,
-        "client_type": provider.client_type,
-        "api_key": key,
-        "base_url": provider.base_url,
-        "timeout": float(provider.timeout),
-        "extra_params": {"trust_env": trust_env},
-    }
-
-
 async def list_provider_models(
     model_config: ModelConfig, provider_name: str, *, timeout: float, trust_env: bool,
 ) -> list[ProviderModelInfo]:
@@ -54,7 +34,7 @@ async def list_provider_models(
     lister = get_model_lister(provider.client_type)
     if lister is None:
         raise LLMProviderUnavailableError("当前供应商不支持模型列表能力")
-    entry = _provider_transport_entry(provider, key=provider.get_api_key(), trust_env=trust_env)
+    entry = provider.build_transport_entry(key=provider.get_api_key(), extra_params={"trust_env": trust_env})
     return await lister.list_models(model_set=entry, timeout=timeout)
 
 
@@ -70,7 +50,7 @@ async def preflight_provider(
 
     Args:
         model_config: 已加载的领域配置，复用其生成链路的有效配置合并入口。
-        provider: 要检查的提供商；密钥仅在准备输入时取一次快照。
+        provider: 要检查的供应商；默认条目取一次密钥，模型条目沿用各自合并时的密钥。
         timeout: 每个技术探测分组的秒级预算，由能力负责技术校验。
         trust_env: 无模型时 provider 默认输入使用的全局代理策略。
         models: 可选配置条目；默认使用领域配置中的所有模型。
@@ -108,7 +88,7 @@ async def preflight_provider(
                     raise
                 # 仅能力明确声明的历史匿名探测可在密钥读取失败后继续。
                 key = ""
-            entries.append(_provider_transport_entry(provider, key=key, trust_env=trust_env))
+            entries.append(provider.build_transport_entry(key=key, extra_params={"trust_env": trust_env}))
         results.extend(await probe.check(entries, timeout, provider_only=provider_only))
     except Exception as error:
         results.append(ProviderProbeResult(

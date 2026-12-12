@@ -82,6 +82,22 @@ class TestAPIProviderSection:
         with pytest.raises(ValueError, match="API密钥列表为空"):
             provider.get_api_key()
 
+    def test_transport_entry_uses_supplied_key_without_rotating(self) -> None:
+        """供应商传输条目只使用传入的密钥快照，不额外轮询或补充模型字段。"""
+        provider = APIProviderSection(
+            name="offline", client_type="openai", base_url="https://offline.invalid/v1",
+            api_key=["first", "second"], timeout=7,
+        )
+        params = {"trust_env": False}
+        entry = provider.build_transport_entry(key="", extra_params=params)
+        assert entry == {
+            "api_provider": "offline", "client_type": "openai", "base_url": "https://offline.invalid/v1",
+            "api_key": "", "timeout": 7.0, "extra_params": {"trust_env": False},
+        }
+        assert isinstance(entry["timeout"], float)
+        assert entry["extra_params"] is not params
+        assert provider.get_api_key() == "first"
+
     def test_provider_supports_anthropic_client_type(self):
         """测试 provider 支持 anthropic 客户端类型。"""
         provider = APIProviderSection(
@@ -387,6 +403,62 @@ class TestModelConfig:
         models = config.models_dict
         assert "gpt4" in models
         assert models["gpt4"].name == "gpt4"
+
+    def test_task_and_single_model_share_effective_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同一模型在两个入口使用相同规则，批内只取一次全局配置，密钥逐条轮询。
+
+        Args:
+            monkeypatch: 提供带代理策略的内存核心配置。
+        """
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        defaults = Mock(return_value=SimpleNamespace(
+            advanced=SimpleNamespace(force_sync_http=True, trust_env=True),
+        ))
+        monkeypatch.setattr("src.core.config.get_core_config", defaults)
+        provider = APIProviderSection(name="local", api_key=["first", "second", "third"])
+        first = ModelInfoSection(
+            name="a", model_identifier="model-a", api_provider="local", price_in=3.0,
+            cache_hit_price_in=0.0, extra_params={"trust_env": False},
+        )
+        second = ModelInfoSection(name="b", model_identifier="model-b", api_provider="local", price_in=1.5)
+        config = ModelConfig(api_providers=[provider], models=[first, second])
+        config.model_tasks.utils = TaskConfigSection(model_list=["a", "b"], temperature=0.2, max_tokens=32)
+
+        a, b = config.get_task("utils")
+        defaults.assert_called_once_with()
+        assert (a["api_key"], b["api_key"]) == ("first", "second")
+        assert (a["cache_hit_price_in"], b["cache_hit_price_in"]) == (0.0, 1.5)
+        assert a["extra_params"] == {"force_sync_http": True, "trust_env": False}
+        assert b["extra_params"] == {"force_sync_http": True, "trust_env": True}
+        single, = config.get_model_set_by_name("a", temperature=0.2, max_tokens=32)
+        assert single == {**a, "api_key": "third"}
+        explicit, = config.get_model_set_by_name("a", temperature=0.0, max_tokens=0)
+        assert (explicit["temperature"], explicit["max_tokens"]) == (0.0, 0)
+        implicit, = config.get_model_set_by_name("a")
+        assert (implicit["temperature"], implicit["max_tokens"]) == (0.7, 800)
+        assert first.extra_params == {"trust_env": False}
+
+    @pytest.mark.parametrize("by_task", [True, False])
+    def test_invalid_overrides_do_not_rotate_key(self, by_task: bool) -> None:
+        """模型参数合并失败时不占用下一次请求的密钥。
+
+        Args:
+            by_task: 为真时通过任务构造模型条目，否则按模型名构造。
+        """
+        provider = APIProviderSection(name="local", api_key=["first", "second"])
+        model = ModelInfoSection(name="a", model_identifier="model-a", api_provider="local")
+        config = ModelConfig(api_providers=[provider], models=[model])
+        config.model_tasks.utils = TaskConfigSection(model_list=["a"])
+        # 模拟配置加载后被破坏的内存条目，绕过配置节的类型校验。
+        object.__setattr__(config.get_model("a"), "extra_params", None)
+        with pytest.raises(TypeError):
+            if by_task:
+                config.get_task("utils")
+            else:
+                config.get_model_set_by_name("a")
+        assert config.get_provider("local").get_api_key() == "first"
 
     def test_get_task_model_set(self):
         """测试获取任务的 ModelSet。"""
