@@ -195,9 +195,14 @@ class TaskConfigSection(SectionBase):
     policy_params: dict[str, Any] = Field(
         default_factory=dict,
         description=(
-            "策略参数字典（原样透传给策略构造函数，参数定义与校验由各策略类自行承担）。"
-            "如 weighted_round_robin 支持 algorithm（smooth/sequence）与 weights"
-            "（dict[str, int]，key 为 model_list 中的模型配置名，value 为正整数）"
+            "策略参数字典，原样透传给策略构造函数（参数定义与校验由各策略类自行承担）。"
+            "未配置 policy 时，参数跟随 core.toml [llm].default_policy 对应的策略。"
+            "TOML 示例："
+            "[model_tasks.replyer]\n"
+            "model_list = [\"glm-4.6\", \"deepseek-v3\"]\n"
+            "policy = \"weighted_round_robin\"\n"
+            "policy_params = { weights = { \"glm-4.6\" = 2, \"deepseek-v3\" = 1 } }"
+            "  # glm-4.6 与 deepseek-v3 按 2:1 轮询"
         ),
     )
     max_tokens: int = Field(
