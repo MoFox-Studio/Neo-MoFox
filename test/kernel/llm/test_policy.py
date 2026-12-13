@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from src.kernel.llm.exceptions import LLMRateLimitError, LLMTimeoutError
-from src.kernel.llm.policy.base import ModelStep, Policy, PolicySession
+from src.kernel.llm.policy.base import ModelStep, Policy, RetrySessionBase
 from src.kernel.llm.policy.load_balanced import LoadBalancedPolicy
 from src.kernel.llm.policy.round_robin import RoundRobinPolicy, _RoundRobinSession
 
@@ -47,15 +47,17 @@ class TestModelStep:
             step.delay_seconds = 1.0
 
 
-class TestPolicySession:
-    """Test cases for PolicySession protocol."""
+class TestRetrySessionBase:
+    """Test cases for RetrySessionBase."""
 
-    def test_policy_session_is_protocol(self) -> None:
-        """Test that PolicySession is a Protocol."""
-        # Check that protocol has required methods
-        assert hasattr(PolicySession, "first")
-        assert hasattr(PolicySession, "next_after_error")
-        assert hasattr(PolicySession, "record_success")
+    def test_retry_session_base_covers_session_protocol(self) -> None:
+        """基类完整覆盖原 PolicySession 协议（first/next_after_error/record_success）。"""
+        assert hasattr(RetrySessionBase, "first")
+        assert hasattr(RetrySessionBase, "next_after_error")
+        assert hasattr(RetrySessionBase, "record_success")
+        # record_success 默认无操作，子类按需覆写
+        session = RetrySessionBase(model_set=[{"model_identifier": "m"}])
+        assert session.record_success(latency=1.0, tokens=1) is None
 
 
 class TestPolicy:
@@ -113,7 +115,7 @@ class TestRoundRobinPolicy:
         assert hasattr(policy, "new_session")
 
     def test_new_session_returns_policy_session(self) -> None:
-        """Test that new_session returns PolicySession."""
+        """Test that new_session returns a session with the protocol methods."""
         policy = RoundRobinPolicy()
         model_set = [{"model_identifier": "gpt-4"}]
         session = policy.new_session(model_set=model_set, request_name="test")
@@ -628,7 +630,7 @@ class TestLoadBalancedPolicy:
         assert policy.usage_penalty_weight == 2000.0
 
     def test_new_session_returns_policy_session(self, mock_model_set: list[dict]) -> None:
-        """Test that new_session returns PolicySession."""
+        """Test that new_session returns a session with the protocol methods."""
         policy = LoadBalancedPolicy()
         session = policy.new_session(model_set=mock_model_set, request_name="test")
         assert hasattr(session, "first")

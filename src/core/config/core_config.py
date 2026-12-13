@@ -321,14 +321,14 @@ class CoreConfig(ConfigBase):
         定义 LLM 运行时的全局行为，例如默认模型调度策略。
         """
 
-        default_policy: Literal["load_balanced", "round_robin"] = Field(
+        default_policy: Literal["load_balanced", "round_robin", "weighted_round_robin"] = Field(
             default="load_balanced",
-            description="默认模型调度策略，可选 load_balanced 或 round_robin",
+            description="默认模型调度策略，可选 load_balanced、round_robin 或 weighted_round_robin",
             label="调度策略",
             tag="ai",
             input_type="select",
-            choices=["load_balanced", "round_robin"],
-            hint="load_balanced: 负载均衡, round_robin: 轮询",
+            choices=["load_balanced", "round_robin", "weighted_round_robin"],
+            hint="load_balanced: 负载均衡, round_robin: 轮询, weighted_round_robin: 加权轮询（配合 model_tasks 中的 model_weights 使用）",
         )
 
     llm: LLMSection = Field(default_factory=LLMSection)
