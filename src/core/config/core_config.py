@@ -8,7 +8,7 @@ from typing import Literal
 
 from src.kernel.config import ConfigBase, SectionBase, config_section, Field
 
-CORE_VERSION = "1.3.0-alpha.3"
+CORE_VERSION = "1.3.0-alpha.4"
 DEFAULT_LLM_PREFLIGHT_TIMEOUT = 5.0
 
 
