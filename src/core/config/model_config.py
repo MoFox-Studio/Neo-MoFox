@@ -284,7 +284,7 @@ class ModelTasksSection(SectionBase):
             TaskConfigSection: 任务配置
 
         Raises:
-            ValueError: 如果任务未找到或未配置
+            ValueError: 如果任务未找到、未配置，或 policy_params 与 policy 配置不一致
         """
         if hasattr(self, task_name):
             config = getattr(self, task_name)
@@ -552,8 +552,16 @@ class ModelConfig(ConfigBase):
 
             # 任务级策略 stamp：kernel 侧 resolve_policy 原样透传给策略构造函数，
             # 参数定义与校验由各策略类自行承担。
-            if task_config.policy:
-                model_entry["_policy_name"] = task_config.policy
+            # 任务未显式指定 policy 但配置了 policy_params 时，继承全局
+            # default_policy（参数跟着该策略生效）；参数与策略不匹配时由
+            # 策略构造函数校验报错（fail-fast 仍归策略所有）。
+            policy_name = task_config.policy
+            if not policy_name and task_config.policy_params:
+                from src.core.config import get_core_config
+
+                policy_name = get_core_config().llm.default_policy
+            if policy_name:
+                model_entry["_policy_name"] = policy_name
                 model_entry["_policy_params"] = dict(task_config.policy_params)
 
             model_set.append(model_entry)

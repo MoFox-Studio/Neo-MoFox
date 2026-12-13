@@ -20,7 +20,7 @@ from .embedding_request import EmbeddingRequest
 from .embedding_response import EmbeddingResponse
 from .rerank_request import RerankRequest
 from .rerank_response import RerankItem, RerankResponse
-from .types import ModelEntry, ModelSet, RequestType
+from .types import ModelEntry, ModelEntryMeta, ModelSet, RequestType
 
 from .payload import (
 	Audio,
@@ -93,6 +93,7 @@ __all__ = [
 	# 类型定义
 	"RequestType",
 	"ModelEntry",
+	"ModelEntryMeta",
 	"ModelSet",
 	# 内容类型
 	"Content",

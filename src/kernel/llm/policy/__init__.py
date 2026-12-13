@@ -14,14 +14,15 @@ from .weighted_round_robin import WeightedRoundRobinPolicy
 
 
 def create_policy(policy_name: str, **params: Any) -> Policy:
-    """根据策略名称创建 policy 实例，参数透传给策略构造函数。"""
-    if policy_name == "round_robin":
-        return RoundRobinPolicy(**params)
-    if policy_name == "load_balanced":
-        return LoadBalancedPolicy(**params)
-    if policy_name == "weighted_round_robin":
-        return WeightedRoundRobinPolicy(**params)
-    raise ValueError(f"Unsupported llm policy: {policy_name}")
+    """根据策略名称创建 policy 实例，参数透传给策略构造函数。
+
+    参数名先经构造函数签名校验（fail-fast），未知参数名直接报错，
+    避免"打错字 → 静默用默认值"。
+    """
+    if policy_name not in create_policy_supported_types:
+        raise ValueError(f"Unsupported llm policy: {policy_name}")
+    _validate_policy_params(policy_name, params)
+    return create_policy_supported_types[policy_name](**params)
 
 
 def _validate_policy_params(policy_name: str, params: dict[str, Any]) -> None:
@@ -87,8 +88,11 @@ POLICY_PARAMS_STAMP = "_policy_params"
 def _normalize_cache_value(value: Any) -> Any:
     """将参数值递归转换为可哈希形态，用于实例缓存 key。
 
+    bool -> 带类型标记的元组（避免 True 与 1 哈希相等导致缓存碰撞）；
     dict -> 排序后的嵌套元组；list/tuple -> 元组；其余原样。
     """
+    if isinstance(value, bool):
+        return ("__bool__", value)
     if isinstance(value, dict):
         return tuple(
             (k, _normalize_cache_value(v))
