@@ -22,8 +22,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from .utils import normalize_max_retry, retry_delay
-from .base import ModelStep, Policy, PolicySession
+from .base import Policy, RetrySessionBase
 
 
 def _normalize_weight(value: object) -> int:
@@ -77,7 +76,7 @@ class WeightedRoundRobinPolicy(Policy):
         # 不同 model_set（即使 request_name 相同）各自独立，互不串扰。
         self._smooth_states: dict[tuple, list[int]] = {}
 
-    def new_session(self, *, model_set: Any, request_name: str) -> PolicySession:
+    def new_session(self, *, model_set: Any, request_name: str) -> RetrySessionBase:
         if not isinstance(model_set, list) or not model_set:
             raise ValueError("model_set 必须是非空 list[dict]")
         if not all(isinstance(x, dict) for x in model_set):
@@ -173,7 +172,7 @@ class WeightedRoundRobinPolicy(Policy):
             )
 
 
-class _WeightedRoundRobinSession(PolicySession):
+class _WeightedRoundRobinSession(RetrySessionBase):
     """加权轮询会话：首选模型按在线平滑选择，失败转移优先未试过的模型。"""
 
     def __init__(
@@ -184,98 +183,42 @@ class _WeightedRoundRobinSession(PolicySession):
         state: list[int],
         lock: threading.Lock,
     ) -> None:
+        super().__init__(model_set=model_set)
         self._policy = policy
-        self._models = model_set
         self._state = state
         self._lock = lock
-        self._model_retry_used = 0
         # 本会话已尝试过的模型索引：失败转移时优先切换到未试过的模型，
         # 保证每个模型至少获得一次独立尝试额度。
         self._tried_indices: set[int] = set()
-        # 首选模型：first() 时由在线平滑选择确定；失败切换绕过加权序列。
-        self._current_idx = -1
 
-        # 尝试次数上限：每个模型至少试 1 次，并允许 max_retry 次重试。
-        # 权重不参与该计算，避免放大失败时的重试次数。
-        self._max_total_attempts = 0
-        for m in model_set:
-            self._max_total_attempts += 1 + normalize_max_retry(m.get("max_retry"))
-        if self._max_total_attempts <= 0:
-            self._max_total_attempts = len(model_set)
-
-        self._attempts_used = 0
-
-    def first(self) -> ModelStep:
-        """发起首次尝试：首选模型由在线平滑加权选择确定。"""
+    def _select_first(self) -> int:
+        """首选模型由在线平滑加权选择确定（跨请求共享轮转状态）。"""
         with self._lock:
-            self._current_idx = self._policy._pick_next_index(self._models, self._state)
-        self._tried_indices.add(self._current_idx)
-        self._attempts_used = 1
-        return ModelStep(
-            model=self._models[self._current_idx],
-            meta={
-                "model_index": self._current_idx,
-                "attempt": 1,
-                "strategy": "weighted_round_robin",
-            },
-        )
+            index = self._policy._pick_next_index(self._models, self._state)
+        self._tried_indices.add(index)
+        return index
 
-    def next_after_error(self, error: BaseException) -> ModelStep:
-        if self._attempts_used >= self._max_total_attempts:
-            return ModelStep(model=None, meta={"reason": "exhausted"})
+    def _pick_switch_target(self) -> int:
+        """失败转移的模型选择：未试过的优先，其次回退在线平滑选择。
 
-        model = self._models[self._current_idx]
-        max_retry_int = normalize_max_retry(model.get("max_retry"))
-
-        # 同模型重试
-        if self._model_retry_used < max_retry_int:
-            self._model_retry_used += 1
-            self._attempts_used += 1
-            delay = retry_delay(
-                model=model,
-                error=error,
-                retry_ordinal=self._model_retry_used,
-            )
-            return ModelStep(
-                model=model,
-                delay_seconds=delay,
-                meta={
-                    "model_index": self._current_idx,
-                    "attempt": self._attempts_used,
-                    "retry": self._model_retry_used,
-                },
-            )
-
-        # 换下一个模型：优先选择本会话尚未尝试过的模型（保证每个模型
-        # 至少一次独立尝试额度）；全部试过后回退到在线平滑选择。
-        switch_ordinal = max(1, self._model_retry_used + 1)
-        delay = retry_delay(
-            model=model,
-            error=error,
-            retry_ordinal=switch_ordinal,
-        )
-        self._current_idx = self._pick_switch_index()
-        self._model_retry_used = 0
-        self._attempts_used += 1
-        return ModelStep(
-            model=self._models[self._current_idx],
-            delay_seconds=delay,
-            meta={
-                "model_index": self._current_idx,
-                "attempt": self._attempts_used,
-                "switch": True,
-            },
-        )
-
-    def _pick_switch_index(self) -> int:
-        """失败转移时的模型选择：未试过的优先，其次回退在线平滑选择。"""
+        无论走哪条路径，选中的模型都会记入 ``_tried_indices``，避免
+        "选中但未记录" 导致后续切换反复命中同一模型、抢占其他模型的
+        尝试额度。
+        """
         untried = [
             idx for idx in range(len(self._models)) if idx not in self._tried_indices
         ]
         if untried:
-            return untried[0]
-        with self._lock:
-            return self._policy._pick_next_index(self._models, self._state)
+            index = untried[0]
+        else:
+            with self._lock:
+                index = self._policy._pick_next_index(self._models, self._state)
+        self._tried_indices.add(index)
+        return index
 
-    def record_success(self, *, latency: float = 0.0, tokens: int = 0) -> None:
-        return None
+    def _first_meta(self, index: int) -> dict[str, Any]:
+        return {
+            "model_index": index,
+            "attempt": 1,
+            "strategy": "weighted_round_robin",
+        }

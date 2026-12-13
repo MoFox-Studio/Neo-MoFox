@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from .base import ModelStep, Policy, PolicySession
+from .base import ModelStep, Policy, RetrySessionBase
 from .load_balanced import LoadBalancedPolicy
 from .round_robin import RoundRobinPolicy
 from .weighted_round_robin import WeightedRoundRobinPolicy
@@ -177,7 +177,7 @@ def create_default_policy() -> Policy:
 
 __all__ = [
     "Policy",
-    "PolicySession",
+    "RetrySessionBase",
     "ModelStep",
     "LoadBalancedPolicy",
     "RoundRobinPolicy",

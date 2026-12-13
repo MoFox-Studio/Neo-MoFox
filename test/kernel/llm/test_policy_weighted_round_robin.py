@@ -221,6 +221,31 @@ def test_weighted_switch_prefers_untried_model() -> None:
     assert exhausted.meta == {"reason": "exhausted"}
 
 
+def test_weighted_switch_visits_every_model_once_three_models() -> None:
+    """回归（qingfeng 12-13 意见）：切换后必须把新模型记入已试集合。
+
+    三模型 [a, b, c] 全部失败时，切换序列应为 a→b→c；若切换后漏记
+    _tried_indices，第二轮会反复选中 b（untried 仍是 [b, c]），c 的
+    独立尝试额度被抢占。
+    """
+    pol = WeightedRoundRobinPolicy(weights={"a": 10, "b": 5, "c": 1})
+    ms = [
+        {"model_identifier": "a", "_config_name": "a", "max_retry": 0, "retry_interval": 0},
+        {"model_identifier": "b", "_config_name": "b", "max_retry": 0, "retry_interval": 0},
+        {"model_identifier": "c", "_config_name": "c", "max_retry": 0, "retry_interval": 0},
+    ]
+    s = pol.new_session(model_set=ms, request_name="r")
+    seq = [s.first().model["model_identifier"]]
+    while True:
+        step = s.next_after_error(RuntimeError("fail"))
+        if step.model is None:
+            assert step.meta == {"reason": "exhausted"}
+            break
+        seq.append(step.model["model_identifier"])
+    # 每个模型恰好一次，共 3 次尝试（max_retry=0, 3 模型 → max_total=3）
+    assert seq == ["a", "b", "c"]
+
+
 def test_weighted_retries_same_model_before_switch() -> None:
     """max_retry=1 时先同模型重试，再切换到不同模型。"""
     pol = WeightedRoundRobinPolicy()
