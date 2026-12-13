@@ -8,11 +8,19 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from typing import Any, NamedTuple
 
-from .utils import normalize_max_retry, retry_delay
-from .base import ModelStep, Policy, PolicySession
+from .base import ModelStep, Policy, RetrySessionBase
+
+
+class _NoAvailableModelError(Exception):
+    """会话内信号：没有可选模型了，reason 透传给 ModelStep.meta。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class ModelUsageStats(NamedTuple):
@@ -53,19 +61,43 @@ class LoadBalancedPolicy(Policy):
             latency_weight: 延迟权重
             penalty_weight: 失败惩罚权重
             usage_penalty_weight: 使用惩罚权重
+
+        Raises:
+            ValueError: 任一参数不是有限非负数时。
         """
+        params = {
+            "critical_penalty_multiplier": critical_penalty_multiplier,
+            "default_penalty_increment": default_penalty_increment,
+            "latency_weight": latency_weight,
+            "penalty_weight": penalty_weight,
+            "usage_penalty_weight": usage_penalty_weight,
+        }
+        for name, value in params.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是数值，收到: {value!r}"
+                )
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是有限数值，收到: {value!r}"
+                )
+            if value < 0:
+                raise ValueError(
+                    f"load_balanced 的 {name} 必须是非负数，收到: {value!r}"
+                )
+
         self._lock = threading.Lock()
         # 全局共享的模型使用统计
         self._model_usage: dict[str, ModelUsageStats] = {}
-        
-        # 配置参数
-        self.critical_penalty_multiplier = critical_penalty_multiplier
-        self.default_penalty_increment = default_penalty_increment
-        self.latency_weight = latency_weight
-        self.penalty_weight = penalty_weight
-        self.usage_penalty_weight = usage_penalty_weight
 
-    def new_session(self, *, model_set: Any, request_name: str) -> PolicySession:
+        # 配置参数
+        self.critical_penalty_multiplier = float(critical_penalty_multiplier)
+        self.default_penalty_increment = float(default_penalty_increment)
+        self.latency_weight = float(latency_weight)
+        self.penalty_weight = float(penalty_weight)
+        self.usage_penalty_weight = float(usage_penalty_weight)
+
+    def new_session(self, *, model_set: Any, request_name: str) -> RetrySessionBase:
         if not isinstance(model_set, list) or not model_set:
             raise ValueError("model_set 必须是非空 list[dict]")
         if not all(isinstance(x, dict) for x in model_set):
@@ -96,7 +128,9 @@ class LoadBalancedPolicy(Policy):
         )
 
 
-class _LoadBalancedSession(PolicySession):
+class _LoadBalancedSession(RetrySessionBase):
+    """负载均衡会话：按评分选最佳模型，失败罚分并切换到次优模型。"""
+
     def __init__(
         self,
         *,
@@ -109,136 +143,123 @@ class _LoadBalancedSession(PolicySession):
         penalty_weight: float,
         usage_penalty_weight: float,
     ) -> None:
-        self._models = model_set
+        super().__init__(model_set=model_set)
         self._model_usage = model_usage
         self._lock = lock
-        
+
         # 配置参数
         self._critical_penalty_multiplier = critical_penalty_multiplier
         self._default_penalty_increment = default_penalty_increment
         self._latency_weight = latency_weight
         self._penalty_weight = penalty_weight
         self._usage_penalty_weight = usage_penalty_weight
-        
+
         # 会话状态
         self._failed_models: set[str] = set()
-        self._current_model_name: str | None = None
-        self._model_retry_used = 0
-        self._attempts_used = 0
-        
-        # 计算最大尝试次数
-        self._max_total_attempts = 0
-        for m in model_set:
-            self._max_total_attempts += 1 + normalize_max_retry(m.get("max_retry"))
-        if self._max_total_attempts <= 0:
-            self._max_total_attempts = len(model_set)
 
-    def first(self) -> ModelStep:
-        """选择最佳可用模型作为第一次尝试。"""
+    # ------------------------------------------------------------------
+    # 骨架钩子实现
+    # ------------------------------------------------------------------
+
+    def _current_model_name(self) -> str:
+        return self._models[self._current_index].get("model_identifier", "unknown")
+
+    def _select_first(self) -> int:
         model = self._select_best_model()
         if model is None:
-            return ModelStep(model=None, meta={"reason": "no_available_models"})
-        
-        model_name = model.get("model_identifier", "unknown")
-        self._current_model_name = model_name
-        self._model_retry_used = 0
-        self._attempts_used = 1
-        
-        # 增加使用惩罚
-        self._update_usage_penalty(model_name, increase=True)
-        
-        return ModelStep(
-            model=model,
-            meta={
-                "model_name": model_name,
-                "attempt": 1,
-                "strategy": "load_balanced",
-            },
-        )
+            raise _NoAvailableModelError("no_available_models")
+        return self._models.index(model)
 
-    def next_after_error(self, error: BaseException) -> ModelStep:
-        """在错误后选择下一步行动：重试或切换模型。"""
-        if self._current_model_name is None:
-            return ModelStep(model=None, meta={"reason": "no_current_model"})
-        
-        # 更新失败惩罚
-        self._update_failure_penalty(self._current_model_name, error)
-        
-        # 找到当前模型的配置
-        current_model = None
-        for m in self._models:
-            if m.get("model_identifier") == self._current_model_name:
-                current_model = m
-                break
-        
-        if current_model is None:
-            self._release_current_model()
-            return ModelStep(model=None, meta={"reason": "model_not_found"})
-        
-        # 获取重试配置
-        max_retry_int = normalize_max_retry(current_model.get("max_retry"))
-
-        # 判断是否应该重试当前模型
-        if self._model_retry_used < max_retry_int and self._attempts_used < self._max_total_attempts:
-            self._model_retry_used += 1
-            self._attempts_used += 1
-            delay = retry_delay(
-                model=current_model,
-                error=error,
-                retry_ordinal=self._model_retry_used,
-            )
-            return ModelStep(
-                model=current_model,
-                delay_seconds=delay,
-                meta={
-                    "model_name": self._current_model_name,
-                    "attempt": self._attempts_used,
-                    "retry": self._model_retry_used,
-                },
-            )
-        
+    def _pick_switch_target(self) -> int:
         # 当前模型重试次数已用完，标记为失败并切换
-        self._failed_models.add(self._current_model_name)
+        self._failed_models.add(self._current_model_name())
         self._release_current_model()
-
-        if self._attempts_used >= self._max_total_attempts:
-            return ModelStep(model=None, meta={"reason": "exhausted"})
-        
-        # 选择下一个最佳模型
         next_model = self._select_best_model()
         if next_model is None:
-            return ModelStep(model=None, meta={"reason": "all_models_failed"})
-        
-        switch_ordinal = max(1, self._model_retry_used + 1)
-        delay = retry_delay(
-            model=current_model,
-            error=error,
-            retry_ordinal=switch_ordinal,
+            raise _NoAvailableModelError("all_models_failed")
+        return self._models.index(next_model)
+
+    def _retry_allowed(self, model: dict[str, Any], max_retry: int) -> bool:
+        return (
+            self._model_retry_used < max_retry
+            and self._attempts_used < self._max_total_attempts
         )
-        next_model_name = next_model.get("model_identifier", "unknown")
-        self._current_model_name = next_model_name
-        self._model_retry_used = 0
-        self._attempts_used += 1
-        
+
+    def _before_error_handling(
+        self, model: dict[str, Any], error: BaseException
+    ) -> None:
+        self._update_failure_penalty(self._current_model_name(), error)
+
+    def _after_first(self, index: int, model: dict[str, Any]) -> None:
+        # 增加使用惩罚
+        self._update_usage_penalty(model.get("model_identifier", "unknown"), increase=True)
+
+    def _after_switch(self, index: int, model: dict[str, Any]) -> None:
         # 增加新模型的使用惩罚
-        self._update_usage_penalty(next_model_name, increase=True)
-        
-        return ModelStep(
-            model=next_model,
-            delay_seconds=delay,
-            meta={
-                "model_name": next_model_name,
-                "attempt": self._attempts_used,
-                "switch": True,
-            },
-        )
+        self._update_usage_penalty(model.get("model_identifier", "unknown"), increase=True)
+
+    def _on_exhausted(self) -> None:
+        # 耗尽时释放当前模型的临时使用占用（与旧实现语义一致）
+        self._release_current_model()
+
+    def _first_meta(self, index: int) -> dict[str, Any]:
+        return {
+            "model_name": self._models[index].get("model_identifier", "unknown"),
+            "attempt": 1,
+            "strategy": "load_balanced",
+        }
+
+    # ------------------------------------------------------------------
+    # 协议入口：处理"无可用模型"的提前退出与 meta 差异
+    # ------------------------------------------------------------------
+
+    def first(self) -> ModelStep:
+        try:
+            return super().first()
+        except _NoAvailableModelError as exc:
+            return ModelStep(model=None, meta={"reason": exc.reason})
+
+    def next_after_error(self, error: BaseException) -> ModelStep:
+        if self._attempts_used == 0:
+            return ModelStep(model=None, meta={"reason": "no_current_model"})
+
+        # 重试耗尽后切换目标不存在时，骨架会在 _pick_switch_target 抛出
+        try:
+            step = super().next_after_error(error)
+        except _NoAvailableModelError as exc:
+            return ModelStep(model=None, meta={"reason": exc.reason})
+
+        if step.model is None:
+            return step
+
+        if step.meta and step.meta.get("switch"):
+            step = ModelStep(
+                model=step.model,
+                delay_seconds=step.delay_seconds,
+                meta={
+                    "model_name": step.model.get("model_identifier", "unknown"),
+                    "attempt": step.meta.get("attempt"),
+                    "switch": True,
+                },
+            )
+        elif step.meta and step.meta.get("retry"):
+            step = ModelStep(
+                model=step.model,
+                delay_seconds=step.delay_seconds,
+                meta={
+                    "model_name": self._current_model_name(),
+                    "attempt": step.meta.get("attempt"),
+                    "retry": step.meta.get("retry"),
+                },
+            )
+        return step
 
     def record_success(self, *, latency: float = 0.0, tokens: int = 0) -> None:
         """记录当前模型成功完成一次请求，用于后续负载均衡评分。"""
-        if self._current_model_name is None:
+        if self._attempts_used == 0:
             return
 
-        model_name = self._current_model_name
+        model_name = self._current_model_name()
         self._update_usage_penalty(model_name, increase=False)
         with self._lock:
             stats = self._model_usage.get(model_name)
@@ -318,8 +339,7 @@ class _LoadBalancedSession(PolicySession):
 
     def _release_current_model(self) -> None:
         """释放当前会话占用的临时使用惩罚。"""
-        if self._current_model_name is not None:
-            self._update_usage_penalty(self._current_model_name, increase=False)
+        self._update_usage_penalty(self._current_model_name(), increase=False)
 
     def _update_failure_penalty(self, model_name: str, error: BaseException) -> None:
         """

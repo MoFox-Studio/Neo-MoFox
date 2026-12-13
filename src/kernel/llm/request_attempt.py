@@ -11,7 +11,7 @@ from src.kernel.logger import get_logger
 from ._stream_close import CloseOutcome, close_outcome, select_close_error
 from .exceptions import LLMTimeoutError, classify_exception, decide_retry
 from .model_client.base import StreamEvent
-from .policy.base import ModelStep, PolicySession
+from .policy.base import ModelStep, RetrySessionBase
 
 logger = get_logger("kernel.llm.request_attempt", display="LLM 尝试")
 
@@ -20,7 +20,7 @@ logger = get_logger("kernel.llm.request_attempt", display="LLM 尝试")
 class AttemptContext:
     """跨流失败保留同一个策略会话、当前模型步骤和已用重试次数。"""
 
-    session: PolicySession
+    session: RetrySessionBase
     step: ModelStep
     retry_count: int = 0
 

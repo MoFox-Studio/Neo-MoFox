@@ -9,7 +9,7 @@ from typing import Any, Self
 from .exceptions import LLMConfigurationError, classify_exception
 from .model_client import ModelClientRegistry
 from .monitor import RequestMetrics, RequestTimer, get_global_collector
-from .policy import create_default_policy
+from .policy import resolve_policy
 from .request_trace import Attempt, attempt_scope, new_logical_request
 from .policy.base import Policy
 from .request import _validate_model_entry, _validate_model_set
@@ -33,7 +33,7 @@ class RerankRequest:
 
     def __post_init__(self) -> None:
         if self.policy is None:
-            self.policy = create_default_policy()
+            self.policy = resolve_policy(self.model_set)
         if self.clients is None:
             self.clients = ModelClientRegistry()
 

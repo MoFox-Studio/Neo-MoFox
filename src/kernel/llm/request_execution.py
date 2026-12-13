@@ -26,6 +26,7 @@ from .exceptions import (
     decide_retry,
 )
 from .payload import LLMPayload, ReasoningText, Text, ToolCall, ToolResult
+from .policy import WeightedRoundRobinPolicy
 from .roles import ROLE
 from .response import LLMResponse
 from .request_trace import Attempt, attempt_scope, new_logical_request, retry_scope
@@ -154,6 +155,9 @@ async def execute_request(
         if not model_set:
             from .exceptions import LLMContextError
             raise LLMContextError("The active Gemini tool round has no matching configured target")
+        if isinstance(request.policy, WeightedRoundRobinPolicy):
+            # 只调整续轮请求自身的策略，保留原任务的权重校验与独立轮询状态。
+            request.policy = request.policy.for_subset(configured=request.model_set, candidates=model_set)
     context = request._attempt_context
     if context is None:
         session = request.policy.new_session(model_set=model_set, request_name=request.request_name)

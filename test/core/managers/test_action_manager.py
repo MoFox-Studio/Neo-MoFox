@@ -408,14 +408,15 @@ class TestActionManagerExecuteAction:
         mock_message.extra = {}
         
         with patch.object(manager, 'get_action_class') as mock_get_class, \
-             patch('src.core.managers.action_manager.get_stream_manager') as mock_get_sm:
+             patch('src.core.managers.action_manager.get_stream_manager') as mock_get_sm, \
+             patch(
+                 'src.kernel.llm.usable_execution.execute_usable_instance',
+                 new=AsyncMock(return_value=(True, "Success")),
+             ) as mock_execute_usable:
             
             mock_action_class = MagicMock()
             mock_action_instance = MagicMock()
             mock_action_instance.execute = AsyncMock(return_value=(True, "Success"))
-            mock_execution = MagicMock()
-            mock_execution.wait_done = AsyncMock(return_value=(True, "Success"))
-            mock_action_instance._wrap_execute = MagicMock(return_value=mock_execution)
             mock_action_class.return_value = mock_action_instance
             mock_get_class.return_value = mock_action_class
             
@@ -431,7 +432,10 @@ class TestActionManagerExecuteAction:
             )
             
             assert result == (True, "Success")
-            mock_action_instance._wrap_execute.assert_called_once_with(param1="value1")
+            mock_execute_usable.assert_awaited_once_with(
+                mock_action_instance,
+                kwargs={"param1": "value1"},
+            )
     
     @pytest.mark.asyncio
     async def test_execute_action_not_found(self) -> None:
@@ -504,7 +508,11 @@ class TestActionManagerEdgeCases:
         mock_message.extra = {}
         
         with patch.object(manager, 'get_action_class') as mock_get_class, \
-             patch('src.core.managers.action_manager.get_stream_manager') as mock_get_sm:
+             patch('src.core.managers.action_manager.get_stream_manager') as mock_get_sm, \
+             patch(
+                 'src.kernel.llm.usable_execution.execute_usable_instance',
+                 new=AsyncMock(side_effect=Exception("Test error")),
+             ):
             
             mock_action_class = MagicMock()
             mock_action_instance = MagicMock()

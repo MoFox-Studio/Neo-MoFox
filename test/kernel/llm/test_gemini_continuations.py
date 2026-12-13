@@ -17,6 +17,7 @@ from src.kernel.llm.model_client.gemini_client import GeminiChatClient
 from src.kernel.llm.model_client.gemini_codec import target_identity
 from src.kernel.llm.model_client.registry import ModelClientRegistry
 from src.kernel.llm.policy.round_robin import RoundRobinPolicy
+from src.kernel.llm.policy.weighted_round_robin import WeightedRoundRobinPolicy
 from test.kernel.llm.test_gemini_client import model
 from test.kernel.llm.test_gemini_coverage_edges import _close_idle_client
 
@@ -219,6 +220,47 @@ async def test_completed_tool_round_allows_later_text_continuation(
     history = json.loads(wire.requests[2].content)["contents"]
     assert history[1]["parts"] == tool_parts
     assert history[2]["parts"][0]["functionResponse"]["id"] == "weather-call"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("weighted_name", ["a", "b"])
+async def test_partial_weights_allow_locked_tool_continuation(
+    offline: tuple[_Wire, GeminiChatClient], stream: bool, weighted_name: str,
+) -> None:
+    """无论权重是否命中锁定模型，工具续轮和后续文本均使用签名来源。
+
+    Args:
+        offline: 仅替换 HTTP 传输的 Gemini 客户端与请求记录。
+        stream: 分别覆盖流式和非流式续轮。
+        weighted_name: 显式配置权重的模型，另一个模型使用默认权重。
+    """
+    wire, client = offline
+    wire.replies.extend([
+        [{"functionCall": {"id": "call-a", "name": "weather", "args": {}}, "thoughtSignature": "c2ln"}],
+        [{"text": "sunny"}], [{"text": "continued"}], [{"text": "fresh"}],
+    ])
+    entries = [dict(model(), _config_name=name, model_identifier=f"gemini-{name}") for name in ("a", "b")]
+    policy = WeightedRoundRobinPolicy(weights={weighted_name: 1})
+    clients = ModelClientRegistry(gemini=client)
+    request = LLMRequest(model_set=entries, clients=clients, policy=policy, enable_metrics=False)
+    request.add_payload(LLMPayload(ROLE.USER, Text("hello")))
+    first = await request.send(stream=stream)
+    assert await _consume(first, stream) == ""
+    first.add_call_reflex([LLMPayload(ROLE.TOOL_RESULT, ToolResult("sunny", call_id=first.call_list[0].id))])
+    second = await first.send(stream=stream)
+    assert await _consume(second, stream) == "sunny"
+    third = await second.send(stream=stream)
+    assert await _consume(third, stream) == "continued"
+
+    fresh = LLMRequest(model_set=entries, clients=clients, policy=policy, enable_metrics=False)
+    fresh.add_payload(LLMPayload(ROLE.USER, Text("fresh")))
+    assert await _consume(await fresh.send(stream=stream), stream) == "fresh"
+    assert [req.url.path.split("/models/")[1].split(":")[0] for req in wire.requests] == [
+        "gemini-a", "gemini-a", "gemini-a", "gemini-b",
+    ]
+    unmatched = [entry for entry in entries if entry["_config_name"] != weighted_name]
+    with pytest.raises(ValueError, match="_config_name"):
+        policy.new_session(model_set=unmatched, request_name="unrelated")
 
 
 @pytest.mark.parametrize("stream", [False, True])

@@ -8,6 +8,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -629,6 +630,19 @@ class TestChromaDBImplEdgeCases:
         # 集合缓存应该被清空
         assert len(chroma_db._collections) == 0
         assert not chroma_db._initialized
+
+    @pytest.mark.asyncio
+    async def test_close_releases_underlying_client(self) -> None:
+        db = ChromaDBImpl()
+        client = Mock()
+        db._client = client
+        db._initialized = True
+
+        await db.close()
+
+        client.close.assert_called_once_with()
+        assert db._client is None
+        assert not db._initialized
 
     def test_process_where_condition_with_list_fallback(
         self, chroma_db: ChromaDBImpl

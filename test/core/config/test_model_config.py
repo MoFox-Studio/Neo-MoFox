@@ -433,12 +433,61 @@ class TestModelConfig:
         assert a["extra_params"] == {"force_sync_http": True, "trust_env": False}
         assert b["extra_params"] == {"force_sync_http": True, "trust_env": True}
         single, = config.get_model_set_by_name("a", temperature=0.2, max_tokens=32)
-        assert single == {**a, "api_key": "third"}
+        assert (a["_config_name"], b["_config_name"]) == ("a", "b")
+        assert "_config_name" not in single
+        assert {**single, "_config_name": "a"} == {**a, "api_key": "third"}
         explicit, = config.get_model_set_by_name("a", temperature=0.0, max_tokens=0)
         assert (explicit["temperature"], explicit["max_tokens"]) == (0.0, 0)
         implicit, = config.get_model_set_by_name("a")
         assert (implicit["temperature"], implicit["max_tokens"]) == (0.7, 800)
         assert first.extra_params == {"trust_env": False}
+
+    def test_empty_task_needs_no_global_policy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """空任务没有待调度条目，即使配置了策略参数也不依赖全局配置。
+
+        Args:
+            monkeypatch: 记录是否尝试读取全局配置。
+        """
+        from unittest.mock import Mock
+
+        defaults = Mock(side_effect=RuntimeError("未初始化全局配置"))
+        monkeypatch.setattr("src.core.config.get_core_config", defaults)
+        config = ModelConfig()
+        config.model_tasks.utils = TaskConfigSection(model_list=[], policy_params={"weights": {"a": 1}})
+        assert config.get_task("utils") == []
+        defaults.assert_not_called()
+
+    def test_inherited_policy_uses_task_snapshot_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """任务策略和传输参数共用一次配置读取，不影响单模型查询。
+
+        Args:
+            monkeypatch: 注入内存中的全局加权轮询策略和传输配置。
+        """
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        defaults = Mock(return_value=SimpleNamespace(
+            advanced=SimpleNamespace(force_sync_http=False, trust_env=True),
+            llm=SimpleNamespace(default_policy="weighted_round_robin"),
+        ))
+        monkeypatch.setattr("src.core.config.get_core_config", defaults)
+        config = ModelConfig(
+            api_providers=[APIProviderSection(name="local", api_key=["first", "second", "third"])],
+            models=[ModelInfoSection(name=name, model_identifier=f"model-{name}", api_provider="local")
+                    for name in ("a", "b")],
+        )
+        params = {"weights": {"a": 2, "b": 1}}
+        config.model_tasks.utils = TaskConfigSection(model_list=["a", "b"], policy_params=params)
+
+        a, b = config.get_task("utils")
+        defaults.assert_called_once_with()
+        assert a["_policy_name"] == b["_policy_name"] == "weighted_round_robin"
+        assert a["_policy_params"] == b["_policy_params"] == params
+        assert a["_policy_params"] is not b["_policy_params"]
+        assert (a["api_key"], b["api_key"]) == ("first", "second")
+        single, = config.get_model_set_by_name("a")
+        assert single["api_key"] == "third"
+        assert not {"_config_name", "_policy_name", "_policy_params"}.intersection(single)
 
     @pytest.mark.parametrize("by_task", [True, False])
     def test_invalid_overrides_do_not_rotate_key(self, by_task: bool) -> None:

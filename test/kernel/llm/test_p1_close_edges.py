@@ -17,7 +17,7 @@ from src.kernel.llm.response import LLMResponse
 from src.kernel.llm import LLMPayload, LLMRequest, ROLE, Text
 from src.kernel.llm.model_client.gemini_client import GeminiChatClient
 from src.kernel.llm.model_client.registry import ModelClientRegistry
-from src.kernel.llm.policy.base import ModelStep, PolicySession
+from src.kernel.llm.policy.base import ModelStep, RetrySessionBase
 from src.kernel.llm.policy.round_robin import RoundRobinPolicy
 from test.kernel.llm.test_gemini_client import model
 from test.kernel.llm.test_p1_exception_arbitration import (
@@ -29,7 +29,7 @@ from test.kernel.llm.test_review_gemini_resources import _Wire
 class RecordingSession:
     """仅观察真实 RoundRobin 会话返回的步骤和输入错误，不替换预算算法。"""
 
-    def __init__(self, session: PolicySession) -> None:
+    def __init__(self, session: RetrySessionBase) -> None:
         """保存真实策略和公开协议调用记录。"""
         self.session = session
         self.first_steps: list[ModelStep] = []
@@ -63,7 +63,7 @@ class RecordingPolicy:
         self.reuse_session = reuse_session
         self.sessions: list[RecordingSession] = []
 
-    def new_session(self, *, model_set: Any, request_name: str) -> PolicySession:
+    def new_session(self, *, model_set: Any, request_name: str) -> RecordingSession:
         """正常创建或显式复用真实会话，供身份和预算断言使用。"""
         if self.reuse_session and self.sessions:
             return self.sessions[0]

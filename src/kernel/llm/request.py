@@ -13,7 +13,7 @@ from .context import LLMContextManager
 from .exceptions import LLMConfigurationError
 from .model_client import ModelClientRegistry
 from .payload import LLMPayload
-from .policy import create_default_policy
+from .policy import resolve_policy
 from .policy.base import Policy
 from .request_execution import (
     execute_request,
@@ -43,7 +43,7 @@ class LLMRequest:
         if self.payloads is None:
             self.payloads = []
         if self.policy is None:
-            self.policy = create_default_policy()
+            self.policy = resolve_policy(self.model_set)
         if self.clients is None:
             self.clients = ModelClientRegistry()
         if self.context_manager is None:

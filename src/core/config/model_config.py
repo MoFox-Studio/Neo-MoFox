@@ -11,16 +11,16 @@
 
     # 获取配置
     config = get_model_config()
-    
+
     # 获取特定任务的模型配置
     task_config = config.model_tasks.replyer
     print(task_config.model_list)
     print(task_config.max_tokens)
-    
+
     # 获取 API 提供商信息
     provider = config.get_provider("openai")
     api_key = provider.get_api_key()
-    
+
     # 获取模型信息
     model = config.get_model("gpt-4")
     print(model.price_in)
@@ -34,6 +34,8 @@ from pydantic import ConfigDict, field_validator
 from src.kernel.config import ConfigBase, SectionBase, config_section, Field
 from src.kernel.llm.types import ModelEntry, ModelSet
 
+from .core_config import CoreConfig
+
 # ==============================================================================
 # API Provider Configuration
 # ==============================================================================
@@ -42,7 +44,7 @@ from src.kernel.llm.types import ModelEntry, ModelSet
 @config_section("api_providers")
 class APIProviderSection(SectionBase):
     """API 提供商配置节
-    
+
     定义单个 API 提供商的配置信息。
     """
 
@@ -118,7 +120,7 @@ class APIProviderSection(SectionBase):
         """
         if self._api_key_lock is None:
             self._api_key_lock = ThreadLock()
-            
+
         with self._api_key_lock:
             if isinstance(self.api_key, str):
                 return self.api_key
@@ -156,7 +158,7 @@ class APIProviderSection(SectionBase):
 @config_section("models")
 class ModelInfoSection(SectionBase):
     """模型信息配置节
-    
+
     定义单个模型的详细信息。
     """
 
@@ -223,13 +225,30 @@ class ModelInfoSection(SectionBase):
 @config_section("tasks")
 class TaskConfigSection(SectionBase):
     """任务配置节
-    
+
     定义单个任务的模型配置参数。
     """
 
     model_list: list[str] = Field(
         default_factory=list,
         description="任务使用的模型列表（模型名称）",
+    )
+    policy: str = Field(
+        default="",
+        description="任务级调度策略名称（round_robin/load_balanced/weighted_round_robin），留空时使用 core.toml [llm].default_policy",
+    )
+    policy_params: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "策略参数字典，原样透传给策略构造函数（参数定义与校验由各策略类自行承担）。"
+            "未配置 policy 时，参数跟随 core.toml [llm].default_policy 对应的策略。"
+            "TOML 示例："
+            "[model_tasks.replyer]\n"
+            "model_list = [\"glm-4.6\", \"deepseek-v3\"]\n"
+            "policy = \"weighted_round_robin\"\n"
+            "policy_params = { weights = { \"glm-4.6\" = 2, \"deepseek-v3\" = 1 } }"
+            "  # glm-4.6 与 deepseek-v3 按 2:1 轮询"
+        ),
     )
     max_tokens: int = Field(
         default=800,
@@ -256,7 +275,7 @@ class TaskConfigSection(SectionBase):
 
 class ModelTasksSection(SectionBase):
     """模型任务配置集合
-    
+
     包含所有预定义任务的配置，同时允许用户添加自定义任务。
     """
 
@@ -299,21 +318,23 @@ class ModelTasksSection(SectionBase):
         description="工具调用模型，需要使用支持工具调用的模型",
     )
     embedding: TaskConfigSection = Field(
-        default_factory=lambda: TaskConfigSection(model_list=["bge-m3"], embedding_dimension=1024),
+        default_factory=lambda: TaskConfigSection(
+            model_list=["bge-m3"], embedding_dimension=1024
+        ),
         description="嵌入模型配置",
     )
 
     def get_task(self, task_name: str) -> TaskConfigSection:
         """获取指定任务的配置
-        
+
         Args:
             task_name: 任务名称
-            
+
         Returns:
             TaskConfigSection: 任务配置
-            
+
         Raises:
-            ValueError: 如果任务未找到或未配置
+            ValueError: 如果任务未找到、未配置，或 policy_params 与 policy 配置不一致
         """
         if hasattr(self, task_name):
             config = getattr(self, task_name)
@@ -333,7 +354,7 @@ class ModelTasksSection(SectionBase):
 
 class ModelConfig(ConfigBase):
     """模型配置类
-    
+
     定义 LLM 模型相关的所有配置，包括 API 提供商、模型信息和任务配置。
     """
 
@@ -401,6 +422,7 @@ class ModelConfig(ConfigBase):
     @config_section("model_tasks")
     class ModelTasksConfig(ModelTasksSection):
         """模型任务配置（内嵌类，用于 TOML 节定义）"""
+
         pass
 
     model_tasks: ModelTasksConfig = Field(
@@ -422,44 +444,42 @@ class ModelConfig(ConfigBase):
         self._api_providers_dict = {
             provider.name: provider for provider in self.api_providers
         }
-        self._models_dict = {
-            model.name: model for model in self.models
-        }
+        self._models_dict = {model.name: model for model in self.models}
 
     def get_provider(self, provider_name: str) -> APIProviderSection:
         """获取指定的 API 提供商配置
-        
+
         Args:
             provider_name: 提供商名称
-            
+
         Returns:
             APIProviderSection: 提供商配置
-            
+
         Raises:
             KeyError: 如果提供商未找到
         """
         if self._api_providers_dict is None:
             self._build_cache_dicts()
-        
+
         if provider_name not in self._api_providers_dict:  # type: ignore
             raise KeyError(f"API 提供商 '{provider_name}' 未找到")
         return self._api_providers_dict[provider_name]  # type: ignore
 
     def get_model(self, model_name: str) -> ModelInfoSection:
         """获取指定的模型配置
-        
+
         Args:
             model_name: 模型名称
-            
+
         Returns:
             ModelInfoSection: 模型配置
-            
+
         Raises:
             KeyError: 如果模型未找到
         """
         if self._models_dict is None:
             self._build_cache_dicts()
-        
+
         if model_name not in self._models_dict:  # type: ignore
             raise KeyError(f"模型 '{model_name}' 未找到")
         return self._models_dict[model_name]  # type: ignore
@@ -467,7 +487,7 @@ class ModelConfig(ConfigBase):
     @property
     def api_providers_dict(self) -> dict[str, APIProviderSection]:
         """获取 API 提供商字典
-        
+
         Returns:
             dict: 提供商名称到配置的映射
         """
@@ -478,7 +498,7 @@ class ModelConfig(ConfigBase):
     @property
     def models_dict(self) -> dict[str, ModelInfoSection]:
         """获取模型字典
-        
+
         Returns:
             dict: 模型名称到配置的映射
         """
@@ -488,12 +508,12 @@ class ModelConfig(ConfigBase):
 
     def get_task(self, task_name: str) -> ModelSet:
         """获取任务的 ModelSet（符合 kernel.llm 要求的格式）
-        
+
         返回格式符合 kernel.llm.types.ModelEntry 定义，包含完整的模型配置信息。
-        
+
         Args:
             task_name: 任务名称（如 'replyer', 'utils', 'embedding' 等）
-            
+
         Returns:
             ModelSet: ModelSet 列表，每个元素包含：
                 - api_provider: str - API 提供商名称
@@ -510,31 +530,49 @@ class ModelConfig(ConfigBase):
                 - temperature: float - 温度参数
                 - max_tokens: int - 最大 token 数
                 - extra_params: dict - 额外参数
-                
+
         Raises:
             ValueError: 如果任务未找到或未配置
             KeyError: 如果模型或提供商未找到
-            
+
         Examples:
             ```python
             from src.core.config import get_model_config
             from src.kernel.llm import LLMRequest
-            
+
             config = get_model_config()
             model_set = config.get_task("replyer")
-            
+
             # 直接用于 LLMRequest
             request = LLMRequest(model_set=model_set, request_name="chat")
             ```
         """
         task_config = self.model_tasks.get_task(task_name)
-        defaults = self._global_transport_params()
-        return [
-            self._build_model_entry(
+        if not task_config.model_list:
+            return []
+
+        # 仅配置策略参数时继承全局策略，与传输参数共用同一份配置快照。
+        policy_name = task_config.policy
+        core_config = None
+        if not policy_name and task_config.policy_params:
+            from src.core.config import get_core_config
+
+            core_config = get_core_config()
+            policy_name = core_config.llm.default_policy
+
+        defaults = self._global_transport_params(core_config)
+        model_set: ModelSet = []
+        for name in task_config.model_list:
+            entry = self._build_model_entry(
                 name, defaults, temperature=task_config.temperature, max_tokens=task_config.max_tokens,
             )
-            for name in task_config.model_list
-        ]
+            # 调度元数据只属于任务，不传给按名称查询和供应商预检。
+            entry["_config_name"] = name
+            if policy_name:
+                entry["_policy_name"] = policy_name
+                entry["_policy_params"] = dict(task_config.policy_params)
+            model_set.append(entry)
+        return model_set
 
     def get_model_set_by_name(
         self,
@@ -544,29 +582,29 @@ class ModelConfig(ConfigBase):
         max_tokens: int | None = None,
     ) -> ModelSet:
         """根据模型名称获取 ModelSet
-        
+
         通过模型内部标识符直接获取可用于 LLMRequest 的 ModelSet，
         无需预先配置任务。所有参数都是可选的，None 时使用合理的默认值。
-        
+
         Args:
             model_name: 模型名称（config/model.toml 中 models 列表里的 name）
             temperature: 温度参数，None 时使用默认值 0.7
             max_tokens: 最大输出 token 数，None 时使用默认值 800
-            
+
         Returns:
             ModelSet: 包含单个模型配置的列表
-            
+
         Raises:
             KeyError: 如果模型或其提供商未找到
-            
+
         Examples:
             ```python
             from src.core.config import get_model_config
             from src.kernel.llm import LLMRequest
-            
+
             config = get_model_config()
             model_set = config.get_model_set_by_name("gpt-4")
-            
+
             request = LLMRequest(model_set=model_set, request_name="chat")
             ```
         """
@@ -577,12 +615,18 @@ class ModelConfig(ConfigBase):
         )]
 
     @staticmethod
-    def _global_transport_params() -> dict[str, Any]:
-        """每次构建 ModelSet 只读取一次全局传输策略，支持独立使用模型配置。"""
-        try:
-            from src.core.config import get_core_config
+    def _global_transport_params(core_config: CoreConfig | None = None) -> dict[str, Any]:
+        """读取本批模型共用的全局传输参数，支持独立使用模型配置。
 
-            advanced = get_core_config().advanced
+        Args:
+            core_config: 继承任务调度策略时已取得的配置，未传入时按需读取。
+        """
+        try:
+            if core_config is None:
+                from src.core.config import get_core_config
+
+                core_config = get_core_config()
+            advanced = core_config.advanced
             return {"force_sync_http": advanced.force_sync_http, "trust_env": advanced.trust_env}
         except Exception:
             # 保留未初始化全局配置时只使用模型参数的行为。
@@ -639,37 +683,36 @@ _global_model_config: ModelConfig | None = None
 
 def get_model_config() -> ModelConfig:
     """获取全局模型配置实例
-    
+
     Returns:
         ModelConfig: 模型配置实例
-        
+
     Raises:
         RuntimeError: 如果配置未初始化
     """
     global _global_model_config
     if _global_model_config is None:
         raise RuntimeError(
-            "Model config not initialized. "
-            "Call init_model_config() first."
+            "Model config not initialized. Call init_model_config() first."
         )
     return _global_model_config
 
 
 def init_model_config(config_path: str) -> ModelConfig:
     """初始化模型配置
-    
+
     Args:
         config_path: 配置文件路径
-        
+
     Returns:
         ModelConfig: 模型配置实例
-        
+
     Examples:
         使用默认配置：
         ```python
         config = init_model_config()
         ```
-        
+
         从文件加载：
         ```python
         config = init_model_config("config/models.toml")
@@ -692,6 +735,7 @@ def init_model_config(config_path: str) -> ModelConfig:
 
         # 保存默认配置到文件
         from src.kernel.config.core import _render_toml_with_signature
+
         toml_content = _render_toml_with_signature(ModelConfig, default_config)
         path.write_text(toml_content, encoding="utf-8")
 
