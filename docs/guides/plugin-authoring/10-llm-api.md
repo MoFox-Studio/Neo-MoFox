@@ -112,6 +112,24 @@ model_set = llm_api.get_model_set_by_name("your_model_name")
 
 但入门阶段，更建议先按任务取模型这条线走，因为它更自然。
 
+### 按供应商名称发现远端模型
+
+如果插件需要为某个供应商展示其远端模型清单，可以在异步函数中调用：
+
+```python
+from src.app.plugin_system.api import llm_api
+
+models = await llm_api.list_provider_models("your_provider_name", timeout=10.0)
+for model in models:
+    print(model.model_id, model.display_name)
+```
+
+名称对应 `config/model.toml` 中 `api_providers` 的 `name`，不是客户端类型或模型名。即使尚未配置该供应商的任何模型，也能发起查询。调用使用供应商默认端点、凭据和全局代理策略，不会读取某个模型条目的覆盖项，也不会修改配置或发送生成请求。
+
+返回项类型为 `src.app.plugin_system.types.ProviderModelInfo`。成功但没有模型时返回 `[]`；供应商不存在、不支持列表、拒绝认证或查询超时时会抛出异常。`timeout` 是全部页面共用的秒级预算，与供应商配置中的值取较小者。远端列出的模型不代表已在本地启用，也不保证可以生成。
+
+离线示例：`uv run python examples/src/app/plugin_system/api/llm_api_example.py`。
+
 ## 10.5 现在把 LLM 调用逻辑接进 `EchoService`
 
 既然前面我们已经把“能力”尽量收进了 Service，那这一章最自然的落点也还是 `service.py`。

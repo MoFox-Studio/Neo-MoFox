@@ -30,9 +30,11 @@
 from threading import Lock as ThreadLock
 from typing import Any, ClassVar, Literal, cast
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 from src.kernel.config import ConfigBase, SectionBase, config_section, Field
-from src.kernel.llm.types import ModelSet
+from src.kernel.llm.types import ModelEntry, ModelSet
+
+from .core_config import CoreConfig
 
 # ==============================================================================
 # API Provider Configuration
@@ -59,10 +61,18 @@ class APIProviderSection(SectionBase):
         description="API 密钥，支持单个密钥或密钥列表轮询",
     )
     client_type: Literal[
-        "openai", "openai_response", "anthropic", "gemini", "aiohttp_gemini", "bedrock"
+        "openai",
+        "openai_response",
+        "anthropic",
+        "gemini",
+        "aiohttp_gemini",
+        "google",
+        "gemini_v2",
+        "bedrock",
     ] = Field(
         default="openai",
         description="客户端类型（openai/openai_response/anthropic/gemini/bedrock 等）",
+        strict_choices=True,
     )
     max_retry: int = Field(
         default=2,
@@ -76,6 +86,18 @@ class APIProviderSection(SectionBase):
         default=10,
         description="重试间隔时间（秒）",
     )
+
+    @field_validator("client_type", mode="before")
+    @classmethod
+    def normalize_client_type(cls, value: Any) -> Any:
+        """归一原生 Gemini 别名，不导入 SDK 或自动切换认证后端。"""
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            if normalized == "vertex_ai":
+                raise ValueError("Vertex AI is unsupported; use Gemini Developer API")
+            if normalized in {"gemini", "aiohttp_gemini", "google", "gemini_v2"}:
+                return "gemini"
+        return value
 
     # 私有属性，用于密钥轮询
     _api_key_lock: "ThreadLock | None" = None
@@ -107,6 +129,25 @@ class APIProviderSection(SectionBase):
             key = self.api_key[self._api_key_index]
             self._api_key_index = (self._api_key_index + 1) % len(self.api_key)
             return key
+
+    def build_transport_entry(self, *, key: str, extra_params: dict[str, Any]) -> dict[str, Any]:
+        """用已选定的密钥和请求参数构造传输条目，不推进密钥轮询。
+
+        Args:
+            key: 本次请求的密钥快照；允许匿名的预检可传空字符串。
+            extra_params: 调用方选定的传输参数。构造模型条目时可在副本上追加模型覆盖项。
+
+        Returns:
+            不含生成参数和模型标识的供应商传输配置。
+        """
+        return {
+            "api_provider": self.name,
+            "client_type": self.client_type,
+            "api_key": key,
+            "base_url": self.base_url,
+            "timeout": float(self.timeout),
+            "extra_params": dict(extra_params),
+        }
 
 
 # ==============================================================================
@@ -163,7 +204,11 @@ class ModelInfoSection(SectionBase):
             "额外参数（用于 API 调用时的额外配置）。"
             "支持三个特殊键：headers（注入 HTTP 请求头，dict[str,str]）、"
             "query（注入 URL 查询参数，dict）、body（合并到请求体字段，dict）；"
-            "其余键按原透传逻辑处理"
+            "具体支持范围取决于 client_type。原生 Gemini 生成参数必须放在 "
+            "gemini.generation_config 下，不接受顶层 tool_choice、非空 query/body；"
+            "Gemini 自动工具调用无需 tool_choice；显式策略使用 "
+            "gemini.generation_config.tool_config.function_calling_config.mode。"
+            "OpenAI 等协议的其余键按对应客户端规则透传。"
         ),
     )
     anti_truncation: bool = Field(
@@ -502,76 +547,32 @@ class ModelConfig(ConfigBase):
             request = LLMRequest(model_set=model_set, request_name="chat")
             ```
         """
-        # 获取任务配置
         task_config = self.model_tasks.get_task(task_name)
+        if not task_config.model_list:
+            return []
 
-        # 构建 ModelSet
-        model_set: list[dict[str, Any]] = []
-
-        global_extra_params: dict[str, Any] = {}
-        try:
+        # 仅配置策略参数时继承全局策略，与传输参数共用同一份配置快照。
+        policy_name = task_config.policy
+        core_config = None
+        if not policy_name and task_config.policy_params:
             from src.core.config import get_core_config
 
             core_config = get_core_config()
-            global_extra_params = {
-                "force_sync_http": core_config.advanced.force_sync_http,
-                "trust_env": core_config.advanced.trust_env,
-            }
-        except Exception:
-            global_extra_params = {}
+            policy_name = core_config.llm.default_policy
 
-        for model_name in task_config.model_list:
-            # 获取模型信息
-            model_info = self.get_model(model_name)
-
-            # 获取提供商信息
-            provider = self.get_provider(model_info.api_provider)
-
-            # 构建 ModelEntry 字典
-            extra_params = dict(global_extra_params)
-            extra_params.update(model_info.extra_params)
-
-            model_entry: dict[str, Any] = {
-                "api_provider": provider.name,
-                "base_url": provider.base_url,
-                "model_identifier": model_info.model_identifier,
-                "api_key": provider.get_api_key(),  # 支持密钥轮询
-                "client_type": provider.client_type,
-                "max_retry": provider.max_retry,
-                "timeout": float(provider.timeout),
-                "retry_interval": float(provider.retry_interval),
-                "price_in": model_info.price_in,
-                "cache_hit_price_in": model_info.cache_hit_price_in
-                if model_info.cache_hit_price_in is not None
-                else model_info.price_in,
-                "price_out": model_info.price_out,
-                "temperature": task_config.temperature,
-                "max_tokens": task_config.max_tokens,
-                "max_context": model_info.max_context,
-                "tool_call_compat": model_info.tool_call_compat,
-                "force_stream_mode": model_info.force_stream_mode,
-                "extra_params": extra_params,
-                # 模型配置名：策略按此查询 policy_params 中的权重等 per-model 参数
-                "_config_name": model_name,
-            }
-
-            # 任务级策略 stamp：kernel 侧 resolve_policy 原样透传给策略构造函数，
-            # 参数定义与校验由各策略类自行承担。
-            # 任务未显式指定 policy 但配置了 policy_params 时，继承全局
-            # default_policy（参数跟着该策略生效）；参数与策略不匹配时由
-            # 策略构造函数校验报错（fail-fast 仍归策略所有）。
-            policy_name = task_config.policy
-            if not policy_name and task_config.policy_params:
-                from src.core.config import get_core_config
-
-                policy_name = get_core_config().llm.default_policy
+        defaults = self._global_transport_params(core_config)
+        model_set: ModelSet = []
+        for name in task_config.model_list:
+            entry = self._build_model_entry(
+                name, defaults, temperature=task_config.temperature, max_tokens=task_config.max_tokens,
+            )
+            # 调度元数据只属于任务，不传给按名称查询和供应商预检。
+            entry["_config_name"] = name
             if policy_name:
-                model_entry["_policy_name"] = policy_name
-                model_entry["_policy_params"] = dict(task_config.policy_params)
-
-            model_set.append(model_entry)
-
-        return cast(ModelSet, model_set)
+                entry["_policy_name"] = policy_name
+                entry["_policy_params"] = dict(task_config.policy_params)
+            model_set.append(entry)
+        return model_set
 
     def get_model_set_by_name(
         self,
@@ -607,53 +608,68 @@ class ModelConfig(ConfigBase):
             request = LLMRequest(model_set=model_set, request_name="chat")
             ```
         """
-        # 获取模型信息
-        model_info = self.get_model(model_name)
+        return [self._build_model_entry(
+            model_name, self._global_transport_params(),
+            temperature=temperature if temperature is not None else 0.7,
+            max_tokens=max_tokens if max_tokens is not None else 800,
+        )]
 
-        # 获取提供商信息
-        provider = self.get_provider(model_info.api_provider)
+    @staticmethod
+    def _global_transport_params(core_config: CoreConfig | None = None) -> dict[str, Any]:
+        """读取本批模型共用的全局传输参数，支持独立使用模型配置。
 
-        # 获取全局额外参数
-        global_extra_params: dict[str, Any] = {}
+        Args:
+            core_config: 继承任务调度策略时已取得的配置，未传入时按需读取。
+        """
         try:
-            from src.core.config import get_core_config
+            if core_config is None:
+                from src.core.config import get_core_config
 
-            core_config = get_core_config()
-            global_extra_params = {
-                "force_sync_http": core_config.advanced.force_sync_http,
-                "trust_env": core_config.advanced.trust_env,
-            }
+                core_config = get_core_config()
+            advanced = core_config.advanced
+            return {"force_sync_http": advanced.force_sync_http, "trust_env": advanced.trust_env}
         except Exception:
-            global_extra_params = {}
+            # 保留未初始化全局配置时只使用模型参数的行为。
+            return {}
 
-        # 合并额外参数
-        extra_params = dict(global_extra_params)
-        extra_params.update(model_info.extra_params)
+    def _build_model_entry(
+        self, model_name: str, defaults: dict[str, Any], *, temperature: float, max_tokens: int,
+    ) -> ModelEntry:
+        """为任务和按名称查询共用的模型条目合并配置，每个条目只轮询一次密钥。
 
-        # 构建 ModelEntry（使用配置中的默认值）
-        model_entry: dict[str, Any] = {
-            "api_provider": provider.name,
-            "base_url": provider.base_url,
-            "model_identifier": model_info.model_identifier,
-            "api_key": provider.get_api_key(),
-            "client_type": provider.client_type,
+        Args:
+            model_name: 模型配置中的内部名称。
+            defaults: 当前批次的全局传输策略，模型级参数优先。
+            temperature: 任务或调用方指定的生成温度。
+            max_tokens: 任务或调用方指定的最大输出长度。
+
+        Returns:
+            可直接交给内核的完整模型条目。
+
+        Raises:
+            KeyError: 模型或对应供应商不存在。
+            ValueError: 供应商密钥列表为空。
+        """
+        model = self.get_model(model_name)
+        provider = self.get_provider(model.api_provider)
+        # 合并失败时不得消耗本应留给下一条有效请求的密钥。
+        extra_params = dict(defaults)
+        extra_params.update(model.extra_params)
+        entry = provider.build_transport_entry(key=provider.get_api_key(), extra_params=extra_params)
+        entry.update({
+            "model_identifier": model.model_identifier,
             "max_retry": provider.max_retry,
-            "timeout": float(provider.timeout),
             "retry_interval": float(provider.retry_interval),
-            "price_in": model_info.price_in,
-            "cache_hit_price_in": model_info.cache_hit_price_in
-            if model_info.cache_hit_price_in is not None
-            else model_info.price_in,
-            "price_out": model_info.price_out,
-            "temperature": temperature if temperature is not None else 0.7,
-            "max_tokens": max_tokens if max_tokens is not None else 800,
-            "max_context": model_info.max_context,
-            "tool_call_compat": model_info.tool_call_compat,
-            "force_stream_mode": model_info.force_stream_mode,
-            "extra_params": extra_params,
-        }
-
-        return cast(ModelSet, [model_entry])
+            "price_in": model.price_in,
+            "cache_hit_price_in": model.cache_hit_price_in if model.cache_hit_price_in is not None else model.price_in,
+            "price_out": model.price_out,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "max_context": model.max_context,
+            "tool_call_compat": model.tool_call_compat,
+            "force_stream_mode": model.force_stream_mode,
+        })
+        return cast(ModelEntry, entry)
 
 
 # ==============================================================================

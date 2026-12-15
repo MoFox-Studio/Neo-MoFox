@@ -97,6 +97,23 @@ class WeightedRoundRobinPolicy(Policy):
             lock=self._lock,
         )
 
+    def for_subset(
+        self, *, configured: list[dict[str, Any]], candidates: list[dict[str, Any]],
+    ) -> WeightedRoundRobinPolicy:
+        """在完整配置上校验权重，允许受限候选集只包含使用默认权重的模型。
+
+        Args:
+            configured: 过滤前的任务模型集合。
+            candidates: 本次续轮实际允许调度的模型子集。
+
+        Returns:
+            仍有显式权重可用时复用原策略，否则仅在该子集内使用条目权重或默认值。
+        """
+        if not self._weights_map or any(m.get("_config_name") in self._weights_map for m in candidates):
+            return self
+        self._ensure_weights_match(configured)
+        return WeightedRoundRobinPolicy()
+
     def _fingerprint(self, model_set: list[dict[str, Any]]) -> tuple:
         """计算 model_set 指纹：(模型标识, 解析后权重) 的元组。
 

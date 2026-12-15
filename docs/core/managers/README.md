@@ -25,6 +25,8 @@
 - [stream_manager](./stream_manager.md): ChatStream 单例管理、消息持久化与 TTL 清理。
 - [tool_manager](./tool_manager.md): ToolUse、MCPManager、ToolManager 与工具历史缓存。
 
+- [llm_provider](../../llm/model_client/provider_probe.md): 为单个供应商准备有效配置，执行非生成预检或[查询完整模型清单](../../llm/model_client/model_listing.md)。不新增全局 manager 单例；跨供应商的启动调度与展示由 [App 运行时](../../app/runtime.md) 负责。
+
 ## 导出入口
 
 src/core/managers/__init__.py 统一导出：

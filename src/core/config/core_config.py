@@ -8,7 +8,8 @@ from typing import Literal
 
 from src.kernel.config import ConfigBase, SectionBase, config_section, Field
 
-CORE_VERSION = "1.3.0-alpha.3"
+CORE_VERSION = "1.3.0-alpha.4"
+DEFAULT_LLM_PREFLIGHT_TIMEOUT = 5.0
 
 
 DEFAULT_REPLY_STYLE = """我顺着当下的关系、气氛与情绪自然表达，保留谈话的温度。日常交流不刻意复述设定，也不机械重复同一种句式、口癖或模板化评价。
@@ -91,7 +92,7 @@ class CoreConfig(ConfigBase):
             hint="启动时测试 LLM 接口是否可用",
         )
         llm_preflight_timeout: float = Field(
-            default=5.0,
+            default=DEFAULT_LLM_PREFLIGHT_TIMEOUT,
             description="LLM 接口预检超时时间（秒）",
             label="预检超时",
             tag="ai",

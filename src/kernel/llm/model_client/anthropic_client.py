@@ -11,22 +11,27 @@ from __future__ import annotations
 # timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
 # 这样当前文件可以更聚焦在 Anthropic 特有的转换规则和流处理上。
 
+import asyncio
 import json
+import math
 import threading
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, cast
 
 from src.kernel.llm.payload.tooling import LLMUsable
+from src.kernel.network import build_httpx_transport
 
-from ..exceptions import LLMConfigurationError
+from ..exceptions import LLMAPIError, LLMConfigurationError
 from ..payload import Image, LLMPayload, ReasoningText, Text, ToolCall, ToolResult
 from ..roles import ROLE
 from ..token_counter import count_payload_tokens
-from .base import StreamEvent
+from .base import ProviderModelInfo, StreamEvent
 from ..request_trace import provider_attempt, start_provider
 from .shared import (
     build_httpx_timeout,
     extract_model_transport_params,
+    fetch_models_via_http,
     inject_reason_parameter,
     log_provider_request_body,
     normalize_schema_for_grammar,
@@ -204,8 +209,6 @@ def _payloads_to_anthropic_messages(
     system_blocks: list[_ProviderPayload] = []
     messages: list[_ProviderPayload] = []
     tools: list[_ProviderPayload] = []
-    previous_role: ROLE | None = None
-
     for payload in payloads:
         if payload.role == ROLE.TOOL:
             for item in payload.content:
@@ -215,7 +218,6 @@ def _payloads_to_anthropic_messages(
                         tools.append(_to_openai_compatible_tool(tool))
                     else:
                         tools.append(_to_anthropic_tool(tool))
-            previous_role = payload.role
             continue
 
         if payload.role == ROLE.SYSTEM:
@@ -224,7 +226,6 @@ def _payloads_to_anthropic_messages(
                     system_blocks.append({"type": "text", "text": part.text})
                 else:
                     system_blocks.append({"type": "text", "text": str(part)})
-            previous_role = payload.role
             continue
 
         if payload.role == ROLE.TOOL_RESULT:
@@ -251,14 +252,11 @@ def _payloads_to_anthropic_messages(
                 "role": "user",
                 "content": content_blocks or [{"type": "text", "text": ""}],
             })
-            previous_role = payload.role
             continue
 
         role = "assistant" if payload.role == ROLE.ASSISTANT else "user"
         content_blocks: list[_ProviderPayload] = []
         text_chunks: list[str] = []
-        has_reasoning_block = False
-
         for index, part in enumerate(payload.content):
             if isinstance(part, Text):
                 content_blocks.append({"type": "text", "text": part.text})
@@ -306,7 +304,6 @@ def _payloads_to_anthropic_messages(
                     reasoning_block = _reasoning_part_to_anthropic_block(part)
                     if reasoning_block is not None:
                         content_blocks.append(reasoning_block)
-                        has_reasoning_block = True
                 continue
 
             to_text = getattr(part, "to_text", None)
@@ -324,7 +321,6 @@ def _payloads_to_anthropic_messages(
             "role": role,
             "content": content_blocks or [{"type": "text", "text": ""}],
         })
-        previous_role = payload.role
 
     return messages, tools, system_blocks
 
@@ -461,11 +457,9 @@ class AnthropicChatClient:
         # 统一复用共享 timeout builder，确保所有 provider 客户端应用同一套
         # httpx timeout 策略。
         timeout_config = build_httpx_timeout(timeout)
-        transport = (
-            httpx.AsyncHTTPTransport(local_address="0.0.0.0")
-            if force_ipv4
-            else httpx.AsyncHTTPTransport()
-        )
+        # 传 None 让 httpx 继续装载 trust_env 解析出的环境代理；只有强制 IPv4
+        # 时才显式指定 transport（显式 transport 会禁用环境代理）。
+        transport = build_httpx_transport(force_ipv4=force_ipv4)
         http_client_kwargs: dict[str, Any] = {
             "transport": transport,
             "trust_env": trust_env,
@@ -484,6 +478,117 @@ class AnthropicChatClient:
         with self._lock:
             self._clients[cache_key] = client
         return client
+
+    async def list_models(
+        self, *, model_set: Any, timeout: float
+    ) -> list[ProviderModelInfo]:
+        """用独占 HTTP 客户端列出 Anthropic ``/models`` 的完整分页。
+
+        Args:
+            model_set: 单个模型的传输配置，读取 Bearer 凭据与 HTTP 选项。
+            timeout: 整次清单查询的秒级预算，会与模型配置取较小值。
+
+        Returns:
+            按远端分页顺序排列的统一模型条目；合法空列表返回空数组。
+
+        Raises:
+            TypeError: model_set 不是单个模型配置字典。
+            ValueError: 凭据、端点或超时配置不合法。
+            LLMAPIError: 远端返回非成功状态或非法分页响应。
+            TimeoutError: 全部页面共用的查询预算耗尽。
+        """
+        if not isinstance(model_set, dict):
+            raise TypeError("AnthropicChatClient 期望 model_set 为单个模型配置 dict")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise ValueError("model listing timeout must be a positive finite number")
+        if not math.isfinite(float(timeout)) or float(timeout) <= 0:
+            raise ValueError("model listing timeout must be a positive finite number")
+
+        (
+            api_key,
+            base_url,
+            model_timeout,
+            trust_env,
+            force_ipv4,
+            _extra_params,
+            extra_headers,
+            extra_query,
+            _extra_body,
+        ) = self._extract_model_params(model_set)
+        if model_timeout is not None and (
+            not math.isfinite(model_timeout) or model_timeout <= 0
+        ):
+            raise ValueError("model timeout must be a positive finite number")
+        effective_timeout = min(float(timeout), model_timeout) if model_timeout is not None else float(timeout)
+        endpoint = base_url or "https://api.anthropic.com/v1"
+        # 认证方式固定为历史 Bearer；自定义 Authorization 不应改变公共契约。
+        safe_headers = {
+            key: value
+            for key, value in extra_headers.items()
+            if key.casefold() != "authorization"
+        }
+
+        models: list[ProviderModelInfo] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        deadline = asyncio.get_running_loop().time() + effective_timeout
+        while True:
+            query = dict(extra_query)
+            if cursor is not None:
+                query["after_id"] = cursor
+            async with asyncio.timeout_at(deadline):
+                status, payload = await fetch_models_via_http(
+                    endpoint,
+                    api_key,
+                    effective_timeout,
+                    trust_env,
+                    force_ipv4,
+                    safe_headers,
+                    query=query,
+                )
+            if status < 200 or status >= 300:
+                raise LLMAPIError(
+                    f"Anthropic model listing failed with HTTP {status}",
+                    status_code=status,
+                )
+            if model_set.get("_probe_page_only") is True:
+                break
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise LLMAPIError("Anthropic model listing returned an invalid response")
+            for item in payload["data"]:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                created_raw = item.get("created_at")
+                created_at: int | None = None
+                if isinstance(created_raw, int) and not isinstance(created_raw, bool):
+                    created_at = created_raw
+                elif isinstance(created_raw, str):
+                    try:
+                        parsed = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=timezone.utc)
+                        created_at = int(parsed.timestamp())
+                    except ValueError:
+                        created_at = None
+                models.append(
+                    ProviderModelInfo(
+                        model_id=str(item["id"]),
+                        display_name=(
+                            str(item["display_name"])
+                            if item.get("display_name") is not None
+                            else None
+                        ),
+                        created_at=created_at,
+                    )
+                )
+            if not payload.get("has_more"):
+                break
+            next_cursor = payload.get("last_id") or payload.get("after_id")
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                raise LLMAPIError("Anthropic model listing returned an invalid pagination cursor")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return models
 
     async def create(
         self,

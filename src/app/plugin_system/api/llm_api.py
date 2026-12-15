@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from src.app.plugin_system.types import ProviderModelInfo
+from src.core.config import get_core_config, get_model_config
+from src.core.managers.llm_provider import list_provider_models as _list_provider_models
 from src.kernel.llm import (
     EmbeddingRequest,
     LLMContextManager,
@@ -20,7 +23,6 @@ from src.kernel.llm import (
     ToolRegistry,
     get_llm_stats_collector,
 )
-from src.core.config import get_model_config
 from src.kernel.llm.usable_execution import (
     exec_llm_usable,
 )
@@ -34,6 +36,7 @@ __all__ = [
     "create_rerank_request",
     "get_model_set_by_task",
     "get_model_set_by_name",
+    "list_provider_models",
     "create_tool_registry",
     "get_llm_stats_summary",
     "get_llm_stats_by_model",
@@ -221,6 +224,32 @@ def get_model_set_by_name(
         model_name,
         temperature=temperature,
         max_tokens=max_tokens,
+    )
+
+
+async def list_provider_models(
+    provider_name: str, *, timeout: float = 10.0,
+) -> list[ProviderModelInfo]:
+    """按供应商名称获取远端模型清单，不要求本地已配置模型。
+
+    Args:
+        provider_name: 模型配置中 ``api_providers`` 条目的名称，不是客户端类型。
+        timeout: 全部页面共用的秒级预算，且不超过供应商配置的超时。
+
+    Returns:
+        供应商返回的模型元数据；成功但没有条目时返回空列表。
+
+    Raises:
+        KeyError: 未找到指定供应商。
+        LLMProviderUnavailableError: 供应商协议不支持列表能力。
+        ValueError: 参数或凭据配置无效。
+        TimeoutError: 整次查询的预算耗尽；不返回部分清单。
+
+    HTTP 与 SDK 错误向调用方传播，不使用启动测活的状态语义。
+    """
+    return await _list_provider_models(
+        get_model_config(), provider_name, timeout=timeout,
+        trust_env=get_core_config().advanced.trust_env,
     )
 
 

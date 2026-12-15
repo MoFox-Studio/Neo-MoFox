@@ -1,6 +1,6 @@
 [project]
 name = "neo-mofox"
-version = "1.3.0-alpha.3"
+version = "1.3.0-alpha.4"
 description = "一个全新重构的 AI 聊天机器人框架，它的目标不仅仅是回答问题，而是创造一个真正的数字生命体。"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,6 +13,7 @@ dependencies = [
     "asyncpg>=0.31.0",
     "chromadb>=1.4.1",
     "fastapi>=0.128.0",
+    "httpx>=0.28.1",
     "json-repair>=0.57.1",
     "mcp>=1.26.0",
     "mofox-wire>=0.1.7",
@@ -25,6 +26,7 @@ dependencies = [
     "rich>=14.3.1",
     "sqlalchemy[asyncio]>=2.0.46",
     "tiktoken>=0.12.0",
+    "google-genai==2.33.0",
 ]
 
 [dependency-groups]

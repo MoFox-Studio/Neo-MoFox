@@ -11,31 +11,78 @@ import inspect
 from collections.abc import Mapping
 from typing import Any
 
+import httpx
 from src.kernel.llm.payload.tooling import LLMUsable
+from src.kernel.network import build_httpx_transport
 
 from ..observation import capture_provider_request
 
 
 def build_httpx_timeout(timeout: float | None) -> Any:
-    """根据标量超时配置构造相对保守的 ``httpx.Timeout`` 对象。"""
-    import httpx
+    """兼容旧导入路径，转发到 kernel.network 的统一实现。"""
+    from src.kernel.network import build_httpx_timeout as _build_httpx_timeout
 
-    if not isinstance(timeout, (int, float)):
-        return None
+    return _build_httpx_timeout(timeout)
 
-    total = float(timeout)
-    if total <= 0:
-        return None
 
-    connect_timeout = min(total, 10.0)
-    pool_timeout = min(total, 5.0)
-    return httpx.Timeout(
-        timeout=total,
-        connect=connect_timeout,
-        read=total,
-        write=total,
-        pool=pool_timeout,
-    )
+async def fetch_models_via_http(
+    base_url: str,
+    api_key: str,
+    timeout: float,
+    trust_env: bool,
+    force_ipv4: bool,
+    headers: Mapping[str, str] | None = None,
+    *,
+    query: Mapping[str, object] | None = None,
+) -> tuple[int, Any]:
+    """用独占 HTTP 客户端请求 ``/models`` 并返回状态码与 JSON 数据。
+
+    Args:
+        base_url: 供应商服务根地址，不包含 ``/models`` 后缀。
+        api_key: 可选 Bearer 凭据；空值时不添加认证头。
+        timeout: 本次请求的秒级超时。
+        trust_env: 是否信任环境代理变量。
+        force_ipv4: 是否使用共享的 IPv4 传输策略。
+        headers: 额外请求头，调用方可用于兼容网关标记。
+        query: 可选查询参数，例如 Anthropic 的 ``after_id`` 游标。
+
+    Returns:
+        ``(HTTP 状态码, JSON 解析结果)``；非 JSON 响应的 body 返回 ``None``。
+
+    Raises:
+        ValueError: base_url 为空、timeout 非正数或非有限数。
+        httpx.HTTPError: HTTP 客户端无法完成请求。
+    """
+    import math
+
+    if not base_url:
+        raise ValueError("model.base_url cannot be empty")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("model timeout must be a positive finite number")
+
+    request_headers: dict[str, str] = {}
+    if api_key:
+        request_headers["Authorization"] = f"Bearer {api_key}"
+    if headers:
+        request_headers.update({str(key): str(value) for key, value in headers.items()})
+
+    url = base_url.rstrip("/") + "/models"
+    client_kwargs: dict[str, Any] = {
+        "timeout": build_httpx_timeout(timeout),
+        "trust_env": trust_env,
+        "follow_redirects": False,
+    }
+    transport = build_httpx_transport(force_ipv4=force_ipv4)
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        response = await client.get(url, headers=request_headers, params=dict(query or {}))
+        status = response.status_code
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        return status, payload
 
 
 def callable_accepts_reason(callable_obj: Any) -> bool:
@@ -232,8 +279,10 @@ def log_provider_request_body(
     payloads: list[Any] | None = None,
     request_name: str | None = None,
     token_counter: Any = None,
+    summary_only: bool = False,
+    request_only: bool = False,
 ) -> None:
-    """把 provider 请求快照转发到统一的观测链路。"""
+    """把 provider 请求快照转发到统一观测链路，区分请求和结果观测权。"""
     capture_provider_request(
         api_name,
         params,
@@ -241,4 +290,6 @@ def log_provider_request_body(
         payloads=payloads,
         request_name=request_name,
         token_counter=token_counter,
+        summary_only=summary_only,
+        request_only=request_only,
     )

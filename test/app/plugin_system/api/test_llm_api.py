@@ -11,10 +11,87 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
+import pytest
+
+from src.app.plugin_system import types as plugin_types
 from src.app.plugin_system.api import llm_api
+from src.core.config.model_config import APIProviderSection, ModelConfig
 from src.kernel.llm import ModelSet
+from src.kernel.llm.exceptions import LLMAPIError, LLMProviderUnavailableError
+from src.kernel.llm.model_client import shared
+
+
+@pytest.fixture
+def catalog_config(monkeypatch: pytest.MonkeyPatch) -> ModelConfig:
+    """装配只含内存配置的插件入口，使用占位凭据和离线域名。"""
+    config = ModelConfig(api_providers=[APIProviderSection(
+        name="local-catalog", client_type="anthropic", api_key=["offline-a", "offline-b"],
+        base_url="https://catalog.invalid/v1", timeout=3,
+    ), APIProviderSection(name="known-unsupported", client_type="bedrock", api_key=[])], models=[])
+    monkeypatch.setattr(llm_api, "get_model_config", lambda: config)
+    monkeypatch.setattr(llm_api, "get_core_config", lambda: SimpleNamespace(
+        advanced=SimpleNamespace(trust_env=False),
+    ))
+    return config
+
+
+async def test_list_provider_models_uses_named_config_without_models(
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """从公开插件入口按供应商查找，复用默认端点与凭据轮询。"""
+    keys: list[str] = []
+    budgets: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """验证查询走命名供应商的端点，并交付有数据与空清单两种响应。"""
+        assert str(request.url) == "https://catalog.invalid/v1/models"
+        keys.append(request.headers["Authorization"])
+        budgets.append(request.extensions["timeout"]["read"])
+        data = [{"id": "remote", "display_name": "Remote"}] if len(keys) == 1 else []
+        return httpx.Response(200, json={"data": data})
+
+    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    assert "list_provider_models" in llm_api.__all__
+    assert catalog_config.models == []
+    assert await llm_api.list_provider_models("local-catalog", timeout=1.0) == [
+        plugin_types.ProviderModelInfo("remote", display_name="Remote"),
+    ]
+    assert await llm_api.list_provider_models("local-catalog") == []
+    assert keys == ["Bearer offline-a", "Bearer offline-b"]
+    assert budgets == [1.0, 3.0]
+
+
+@pytest.mark.parametrize(("name", "expected"), [("anthropic", KeyError), ("known-unsupported", LLMProviderUnavailableError)])
+async def test_list_provider_models_rejects_unknown_or_unsupported_before_http(
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch, name: str, expected: type[Exception],
+) -> None:
+    """不存在的供应商不会按类型回退；不支持的供应商不会读取缺失的凭据。"""
+    def forbidden(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
+        """保证参数错误在创建 HTTP 资源前被拒绝。"""
+        pytest.fail("不可创建传输")
+
+    monkeypatch.setattr(shared, "build_httpx_transport", forbidden)
+    with pytest.raises(expected):
+        await llm_api.list_provider_models(name)
+
+
+async def test_list_provider_models_propagates_http_failure(
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """公开清单不会把 403 误当测活成功或伪装成空目录。"""
+    def respond(request: httpx.Request) -> httpx.Response:
+        """模拟供应商拒绝读取模型目录。"""
+        return httpx.Response(403, text="private-response-body")
+
+    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    with pytest.raises(LLMAPIError) as error:
+        await llm_api.list_provider_models("local-catalog")
+    assert error.value.status_code == 403
+    assert "private-response-body" not in str(error.value)
 
 
 class TestLLMAPI:
