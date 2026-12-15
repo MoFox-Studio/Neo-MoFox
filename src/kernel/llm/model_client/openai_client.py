@@ -1655,6 +1655,11 @@ class OpenAIChatClient:
         """校验并解析 rerank 响应体，返回未排序的 index/score 列表。"""
 
         def protocol_error(message: str) -> LLMAPIError:
+            """构造带 HTTP 状态码和模型名的 rerank 响应协议错误。
+
+            Args:
+                message: 响应违反协议的具体原因。
+            """
             return LLMAPIError(
                 message, status_code=response.status_code, model=model_name
             )

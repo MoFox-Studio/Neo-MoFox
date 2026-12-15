@@ -309,26 +309,29 @@ async def test_anthropic_list_models_does_not_turn_http_failure_into_empty_list(
 
 
 @pytest.mark.asyncio
-async def test_gemini_list_models_uses_sdk_pagination_and_normalizes_name(
+async def test_gemini_list_models_uses_large_sdk_pages_and_normalizes_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Gemini SDK 请求完整分页，固定 pageSize=1，并剥离 models/ 前缀。"""
+    """Gemini 完整查询每页获取多项，同时继续追踪分页并规范模型名。"""
     def handler(request: httpx.Request) -> httpx.Response:
         """返回两页 Gemini 原生模型响应并检查 SDK 认证。"""
         assert request.method == "GET"
         assert request.url.path == "/v1beta/models"
-        assert request.url.params["pageSize"] == "1"
+        assert request.url.params["pageSize"] == "100"
         assert request.headers["x-goog-api-key"] == "offline-key"
         if request.url.params.get("pageToken") is None:
             return httpx.Response(
                 200,
                 json={
-                    "models": [{"name": "models/gemini-one", "displayName": "Gemini One"}],
+                    "models": [
+                        {"name": "models/gemini-one", "displayName": "Gemini One"},
+                        {"name": "models/gemini-two", "displayName": "Gemini Two"},
+                    ],
                     "nextPageToken": "next-token",
                 },
             )
         assert request.url.params["pageToken"] == "next-token"
-        return httpx.Response(200, json={"models": [{"name": "models/gemini-two"}]})
+        return httpx.Response(200, json={"models": [{"name": "models/gemini-three"}]})
 
     transport = _TrackingTransport(handler)
     monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
@@ -338,9 +341,37 @@ async def test_gemini_list_models_uses_sdk_pagination_and_normalizes_name(
     )
     assert result == [
         ProviderModelInfo("gemini-one", display_name="Gemini One"),
-        ProviderModelInfo("gemini-two"),
+        ProviderModelInfo("gemini-two", display_name="Gemini Two"),
+        ProviderModelInfo("gemini-three"),
     ]
     assert len(transport.requests) == 2
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_gemini_probe_requests_only_one_small_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """启动测活仍只请求一个 pageSize=1 的 Gemini 页面。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回含下一页令牌的第一页，确保测活不会继续分页。"""
+        assert request.url.params["pageSize"] == "1"
+        return httpx.Response(
+            200,
+            json={
+                "models": [{"name": "models/gemini-one"}],
+                "nextPageToken": "not-requested",
+            },
+        )
+
+    transport = _TrackingTransport(handler)
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    result = await GeminiChatClient().list_models(
+        model_set=_entry("gemini", _probe_page_only=True),
+        timeout=2.0,
+    )
+    assert result == [ProviderModelInfo("gemini-one")]
+    assert len(transport.requests) == 1
     assert transport.closed
 
 
@@ -642,8 +673,8 @@ async def test_gemini_list_models_normalizes_mapping_sdk_items(
         """提供与 GenAI SDK 兼容的异步 list 入口。"""
 
         async def list(self, *, config: Any) -> FakePager:
-            """校验测活分页大小并返回内存分页器。"""
-            assert config == {"page_size": 1}
+            """校验完整查询使用的大页参数并返回内存分页器。"""
+            assert config == {"page_size": 100}
             return FakePager()
 
     class FakeAio:

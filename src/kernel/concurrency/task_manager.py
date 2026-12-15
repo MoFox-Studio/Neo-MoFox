@@ -10,9 +10,10 @@ import asyncio
 import weakref
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from multiprocessing.process import BaseProcess
+from dataclasses import dataclass, field
 from functools import partial
-from threading import Lock
+from multiprocessing.process import BaseProcess
+from threading import Event, Lock, RLock
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Coroutine, ParamSpec, TypeVar
 from uuid import uuid4
@@ -26,6 +27,35 @@ if TYPE_CHECKING:
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+
+@dataclass
+class _ProcessPoolShutdownState:
+    """保存单代进程池的一次关闭尝试及其资源快照。
+
+    Attributes:
+        executor: 本代执行器，身份不会随重配变化。
+        worker_processes: shutdown 清除执行器字段前捕获的 worker。
+        manager_thread: 同一时刻捕获的执行器管理线程。
+        shutdown_started: 已有唯一调用方领取 executor.shutdown 所有权。
+        shutdown_done: executor.shutdown 已返回或异常退出。
+        force_started: 已有唯一调用方领取强制回收所有权。
+        force_done: 强制回收已返回或异常退出。
+        finished: 本次已领取的关闭与强杀操作均已结束。
+        errors: 本次关闭产生的错误，失败状态保留供后续重试。
+        errors_lock: 保护并发错误汇聚的锁。
+    """
+
+    executor: ProcessPoolExecutor
+    worker_processes: list[BaseProcess]
+    manager_thread: Any | None
+    shutdown_started: bool = False
+    shutdown_done: Event = field(default_factory=Event)
+    force_started: bool = False
+    force_done: Event = field(default_factory=Event)
+    finished: Event = field(default_factory=Event)
+    errors: list[Exception] = field(default_factory=list)
+    errors_lock: Lock = field(default_factory=Lock)
 
 
 class TaskManager:
@@ -46,38 +76,81 @@ class TaskManager:
         self._tasks: dict[str, TaskInfo] = {}
         self._groups: dict[str, TaskGroup] = {}
         self._lock = Lock()
+        # 生命周期锁串行化取池、同步提交与配置发布；资源等待不占用任务字典锁。
+        self._process_pool_lock = RLock()
         self._task_ids_by_task: weakref.WeakKeyDictionary[asyncio.Task[Any], str] = (
             weakref.WeakKeyDictionary()
         )
         self._watchdog: WatchDog | None = None  # WatchDog 实例，稍后注入
         self._process_workers = max(1, process_workers)
         self._process_pool: ProcessPoolExecutor | None = None
+        self._closing_process_pools: dict[ProcessPoolExecutor, _ProcessPoolShutdownState] = {}
         self._ensure_process_pool()
         self._initialized = True
 
     def configure_process_pool(self, process_workers: int) -> None:
-        """重新配置进程池大小。
+        """完整回收旧代后原子发布新配置，不留下已生效一半的重配。
 
         Args:
-            process_workers: 进程池进程数量，最小为 1
+            process_workers: 进程池进程数量，最小为 1。
+
+        Raises:
+            ExceptionGroup: 旧代回收失败；保留原参数、空活动池与可重试关闭状态。
+            Exception: 新池创建失败；保留原参数与空活动池，后续可再次配置或提交。
+
+        Note:
+            回收不可逆，因此失败不恢复已关闭的旧池，也不发布新参数。
+            取池和提交在重配完成前阻塞；已接单作业仍遵循旧代强制关闭语义。
         """
         process_workers = max(1, process_workers)
-        with self._lock:
-            pool = self._process_pool
-            if process_workers == self._process_workers and pool is not None:
-                return
-            self._process_workers = process_workers
-
-        if pool is not None:
-            self.shutdown_process_pool(wait=False, expected_pool=pool)
-        self._ensure_process_pool()
+        with self._process_pool_lock:
+            with self._lock:
+                if (
+                    process_workers == self._process_workers
+                    and self._process_pool is not None
+                    and not self._closing_process_pools
+                ):
+                    return
+            # 同参请求也必须先完成遗留代的回收，不能把失败当成配置成功。
+            self.shutdown_process_pool(wait=False)
+            replacement = ProcessPoolExecutor(max_workers=process_workers)
+            with self._lock:
+                self._process_workers = process_workers
+                self._process_pool = replacement
 
     def _ensure_process_pool(self) -> ProcessPoolExecutor:
-        """在锁内确保进程池存在，由持有管理器的 Bot 统一回收。"""
-        with self._lock:
+        """在生命周期锁内确保进程池存在，由持有管理器的 Bot 统一回收。"""
+        with self._process_pool_lock, self._lock:
             if self._process_pool is None:
                 self._process_pool = ProcessPoolExecutor(max_workers=self._process_workers)
             return self._process_pool
+
+    def _register_closing_process_pool_locked(
+        self, process_pool: ProcessPoolExecutor,
+    ) -> _ProcessPoolShutdownState:
+        """登记关闭中的池代并快照其 worker 与管理线程。
+
+        Args:
+            process_pool: 即将关闭的 executor 实例。
+
+        Returns:
+            与该 executor 唯一对应的关闭状态。
+
+        Note:
+            调用方必须持有 ``self._lock``。
+        """
+        state = self._closing_process_pools.get(process_pool)
+        if state is None:
+            worker_processes = list(
+                (getattr(process_pool, "_processes", None) or {}).values()
+            )
+            state = _ProcessPoolShutdownState(
+                executor=process_pool,
+                worker_processes=worker_processes,
+                manager_thread=vars(process_pool).get("_executor_manager_thread"),
+            )
+            self._closing_process_pools[process_pool] = state
+        return state
 
     def set_watchdog(self, watchdog: WatchDog) -> None:
         """设置 WatchDog 实例
@@ -117,7 +190,10 @@ class TaskManager:
             )
 
         call = partial(func, *args, **kwargs)
-        future = loop.run_in_executor(self._ensure_process_pool(), call)
+        # 生命周期锁覆盖从取池到 submit，避免重配在两步之间关闭已取出的 executor。
+        with self._process_pool_lock:
+            process_pool = self._ensure_process_pool()
+            future = loop.run_in_executor(process_pool, call)
         if timeout is None:
             return await future
         return await asyncio.wait_for(future, timeout=timeout)
@@ -427,49 +503,188 @@ class TaskManager:
         timeout: float = 0.4,
         deadline: float | None = None,
     ) -> None:
-        """关闭当前池；非等待模式中所有 join 共享 timeout 预算。
+        """关闭选定的进程池代际，并让无参关闭遍历全部已知代际。
 
         Args:
             wait: 是否保持 executor 原有的等待任务完成语义。
             cancel_futures: 是否取消尚未开始的作业。
-            expected_pool: 预期关闭的池实例；不匹配当前代际时不执行回收。
+            expected_pool: 预期关闭的池实例；不匹配时不操作。
             timeout: wait=False 时 worker 与管理线程共享的等待秒数。
             deadline: 调用方传入的共同绝对截止时间，优先于 timeout。
+
+        Raises:
+            ExceptionGroup: 一个或多个代际关闭失败。
         """
         if deadline is None:
             deadline = monotonic() + max(0.0, timeout)
-        with self._lock:
-            process_pool = self._process_pool
-            if process_pool is None or (
-                expected_pool is not None and process_pool is not expected_pool
-            ):
-                return
-            # 在任何关闭动作前摘除旧代，不能在收尾时清空后来创建的新池。
-            self._process_pool = None
-
-        # shutdown 会清空 executor 的内部引用，必须先保留实际创建的资源。
-        worker_processes: list[BaseProcess] = list(
-            (getattr(process_pool, "_processes", None) or {}).values()
+        # 只在领取状态所有权时锁住生命周期；wait=True 的长等待不能阻塞升级关闭。
+        with self._process_pool_lock:
+            claims = self._claim_process_pool_shutdowns(expected_pool, wait=wait)
+        errors = self._finish_process_pool_shutdowns(
+            claims,
+            wait=wait,
+            cancel_futures=cancel_futures,
+            deadline=deadline,
         )
-        manager_thread = vars(process_pool).get("_executor_manager_thread")
-        errors: list[Exception] = []
-        try:
-            process_pool.shutdown(wait=wait, cancel_futures=cancel_futures)
-        except Exception as exc:
-            errors.append(exc)
-
-        if not wait:
-            try:
-                self._terminate_worker_processes(worker_processes, deadline=deadline)
-            except Exception as exc:
-                errors.append(exc)
-            if manager_thread is not None:
-                manager_thread.join(timeout=max(0.0, deadline - monotonic()))
-                if manager_thread.is_alive():
-                    errors.append(TimeoutError("进程池管理线程未在回收预算内退出"))
-
         if errors:
             raise ExceptionGroup("进程池关闭失败", errors)
+
+    def _claim_process_pool_shutdowns(
+        self,
+        expected_pool: ProcessPoolExecutor | None,
+        *,
+        wait: bool,
+    ) -> list[tuple[_ProcessPoolShutdownState, bool, bool]]:
+        """在生命周期锁内领取一个或全部池代际的关闭所有权。
+
+        Args:
+            expected_pool: 只领取的 executor；None 表示活动代和全部旧代。
+            wait: 是否只领取等待式关闭，不领取强制回收。
+
+        Returns:
+            每项为关闭状态、executor.shutdown 所有者、强制回收所有者。
+        """
+        with self._lock:
+            if expected_pool is None:
+                pools: list[ProcessPoolExecutor] = []
+                if self._process_pool is not None:
+                    pools.append(self._process_pool)
+                pools.extend(
+                    pool for pool in self._closing_process_pools
+                    if pool not in pools
+                )
+            else:
+                pools = [expected_pool]
+
+            claims: list[tuple[_ProcessPoolShutdownState, bool, bool]] = []
+            for process_pool in pools:
+                state = self._closing_process_pools.get(process_pool)
+                if state is None:
+                    if self._process_pool is not process_pool:
+                        continue
+                    state = self._register_closing_process_pool_locked(process_pool)
+                if state.finished.is_set():
+                    # 失败状态保留并清空本次结果，成功状态只作幂等清理。
+                    with state.errors_lock:
+                        failed = bool(state.errors)
+                        if failed:
+                            state.errors.clear()
+                    state.finished.clear()
+                    state.shutdown_started = False
+                    state.shutdown_done.clear()
+                    state.force_started = False
+                    state.force_done.clear()
+                    if not failed:
+                        self._closing_process_pools.pop(process_pool, None)
+                        continue
+                if self._process_pool is process_pool:
+                    self._process_pool = None
+                shutdown_owner = not state.shutdown_started
+                if shutdown_owner:
+                    state.shutdown_started = True
+                force_owner = not wait and not state.force_started
+                if force_owner:
+                    state.force_started = True
+                claims.append((state, shutdown_owner, force_owner))
+            return claims
+
+    def _finish_process_pool_shutdowns(
+        self,
+        claims: list[tuple[_ProcessPoolShutdownState, bool, bool]],
+        *,
+        wait: bool,
+        cancel_futures: bool,
+        deadline: float,
+    ) -> list[Exception]:
+        """执行已领取的关闭动作，并按代际汇聚错误。
+
+        Args:
+            claims: ``_claim_process_pool_shutdowns`` 返回的所有权快照。
+            wait: 是否使用 executor 的等待式关闭。
+            cancel_futures: 是否取消尚未开始的作业。
+            deadline: 全部代际共享的绝对截止时间。
+
+        Returns:
+            所有代际的关闭错误。
+        """
+        all_errors: list[Exception] = []
+        for state, shutdown_owner, force_owner in claims:
+            if shutdown_owner:
+                try:
+                    state.executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+                except Exception as exc:
+                    with state.errors_lock:
+                        state.errors.append(exc)
+                finally:
+                    state.shutdown_done.set()
+
+            if not wait:
+                if force_owner:
+                    try:
+                        force_errors = self._force_close_process_pool(state, deadline=deadline)
+                        with state.errors_lock:
+                            state.errors.extend(force_errors)
+                    finally:
+                        state.force_done.set()
+                elif state.force_started and not state.force_done.wait(
+                    timeout=max(0.0, deadline - monotonic())
+                ):
+                    with state.errors_lock:
+                        state.errors.append(
+                            TimeoutError("进程池 worker 强制回收仍在进行")
+                        )
+            elif not shutdown_owner:
+                state.finished.wait()
+
+            if force_owner and not state.force_done.is_set():
+                state.force_done.set()
+            if shutdown_owner:
+                while True:
+                    with self._lock:
+                        force_pending = state.force_started and not state.force_done.is_set()
+                        if not force_pending:
+                            state.finished.set()
+                    if not force_pending:
+                        break
+                    state.force_done.wait()
+
+            with state.errors_lock:
+                state_errors = list(state.errors)
+            all_errors.extend(state_errors)
+            if not state_errors:
+                with self._lock:
+                    if self._closing_process_pools.get(state.executor) is state:
+                        del self._closing_process_pools[state.executor]
+        return all_errors
+
+    def _force_close_process_pool(
+        self,
+        state: _ProcessPoolShutdownState,
+        *,
+        deadline: float,
+    ) -> list[Exception]:
+        """按共同截止时间强杀并回收该代 worker 与管理线程。
+
+        Args:
+            state: 已登记关闭中的进程池代际。
+            deadline: worker 和管理线程共用的绝对截止时间。
+
+        Returns:
+            按执行顺序记录的回收错误。
+        """
+        errors: list[Exception] = []
+        try:
+            self._terminate_worker_processes(state.worker_processes, deadline=deadline)
+        except Exception as exc:
+            errors.append(exc)
+        if state.manager_thread is not None:
+            try:
+                state.manager_thread.join(timeout=max(0.0, deadline - monotonic()))
+                if state.manager_thread.is_alive():
+                    errors.append(TimeoutError("进程池管理线程未在回收预算内退出"))
+            except Exception as exc:
+                errors.append(exc)
+        return errors
 
     def _terminate_worker_processes(
         self,
@@ -477,9 +692,11 @@ class TaskManager:
         *,
         deadline: float | None = None,
     ) -> None:
-        """先通知所有 worker，再按共同 deadline 等待、强杀并回收。"""
+        """先通知 worker；温和等待与强杀后确认共用一个截止时间。"""
         if deadline is None:
             deadline = monotonic() + 0.4
+        force_reap_reserve = min(0.1, max(0.0, deadline - monotonic()) * 0.25)
+        grace_deadline = deadline - force_reap_reserve
         alive: list[BaseProcess] = []
         survivors: list[BaseProcess] = []
         errors: list[Exception] = []
@@ -496,7 +713,7 @@ class TaskManager:
 
         for process in alive:
             try:
-                process.join(timeout=min(0.2, max(0.0, deadline - monotonic())))
+                process.join(timeout=min(0.2, max(0.0, grace_deadline - monotonic())))
                 if process.is_alive():
                     survivors.append(process)
             except (ProcessLookupError, ValueError):

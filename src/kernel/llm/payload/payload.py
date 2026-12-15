@@ -23,6 +23,8 @@ def _normalize_content(content: Content | LLMUsable | list[Content | LLMUsable])
 
 @dataclass(slots=True)
 class LLMPayload:
+    """表示一条由角色和内容组成的 LLM 消息负载。"""
+
     role: ROLE
     content: list[Content | LLMUsable]
     provider_state: ProviderReplayState | None = field(default=None, repr=False)
@@ -31,7 +33,13 @@ class LLMPayload:
         self, role: ROLE, content: Content | LLMUsable | list[Content | LLMUsable],
         *, provider_state: ProviderReplayState | None = None,
     ) -> None:
-        """Build a payload, optionally preserving an opaque provider snapshot."""
+        """构造消息负载，将内容统一为列表，并按需保留供应商续接快照。
+
+        Args:
+            role: 消息角色。
+            content: 单个内容项或工具，或由它们组成的列表。
+            provider_state: 可选的供应商续接快照，负载不解析其内容。
+        """
         self.role = role
         self.content = _normalize_content(content)
         self.provider_state = provider_state

@@ -38,6 +38,9 @@ from .shared import extract_model_transport_params, log_provider_request_body
 
 _ResultT = TypeVar("_ResultT")
 
+_MODEL_LIST_PROBE_PAGE_SIZE = 1
+_MODEL_LIST_FULL_PAGE_SIZE = 100
+
 
 async def _await_sdk(operation: Awaitable[_ResultT]) -> _ResultT:
     """原样等待 SDK 操作，不推测异常链或取消计数。
@@ -517,8 +520,13 @@ class GeminiChatClient:
                 lease = _ClientLease(sdk, http)
                 models: list[ProviderModelInfo] = []
                 first_page_only = model_set.get("_probe_page_only") is True
+                page_size = (
+                    _MODEL_LIST_PROBE_PAGE_SIZE
+                    if first_page_only
+                    else _MODEL_LIST_FULL_PAGE_SIZE
+                )
                 async with asyncio.timeout(effective_timeout):
-                    pager = await sdk.aio.models.list(config={"page_size": 1})
+                    pager = await sdk.aio.models.list(config={"page_size": page_size})
 
                     def append_model(item: Any) -> None:
                         """解析一个 SDK 页条目并加入统一结果列表。"""

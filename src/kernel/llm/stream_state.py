@@ -34,6 +34,7 @@ class LLMStreamReducer:
     """增量收集文本、reasoning 片段、工具调用和 usage。"""
 
     def __init__(self) -> None:
+        """初始化流式响应归并状态及各类增量缓冲区。"""
         self._full_content: list[str] = []
         self._full_reasoning: list[str] = []
         self._tool_acc = _ToolCallAccumulator()
@@ -119,6 +120,7 @@ class _ToolCallAccumulator:
     """按 tool-call id 重组流式到达的工具调用片段。"""
 
     def __init__(self) -> None:
+        """初始化工具调用缓冲区、顺序和当前调用标记。"""
         self._by_id: dict[str, dict[str, Any]] = {}
         self._order: list[str] = []
         self._current_id: str | None = None
@@ -165,6 +167,7 @@ class _ReasoningBlockAccumulator:
     """收集 provider 的 reasoning block，并保留其元数据。"""
 
     def __init__(self) -> None:
+        """初始化 reasoning block 的当前片段及已收集片段。"""
         self._current_type: str | None = None
         self._current_text: list[str] = []
         self._current_signature: str | None = None
