@@ -463,13 +463,18 @@ class GeminiChatClient:
                 raise ExceptionGroup("Gemini idle 客户端回收失败", errors)
 
     async def list_models(
-        self, *, model_set: Any, timeout: float
+        self,
+        *,
+        model_set: Any,
+        timeout: float,
+        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """用独占临时 SDK/HTTP 资源完整列出 Gemini 模型。
 
         Args:
             model_set: 单个模型的 Gemini 传输配置，不进入生成客户端池。
             timeout: 本次清单请求的秒级上限，会与模型配置取较小值。
+            first_page_only: 只读取首页，用于供应商可达性检查。
 
         Returns:
             按 SDK 分页顺序排列的统一模型条目；合法空页返回空数组。
@@ -519,7 +524,6 @@ class GeminiChatClient:
                 )
                 lease = _ClientLease(sdk, http)
                 models: list[ProviderModelInfo] = []
-                first_page_only = model_set.get("_probe_page_only") is True
                 page_size = (
                     _MODEL_LIST_PROBE_PAGE_SIZE
                     if first_page_only
@@ -843,7 +847,6 @@ class GeminiProviderProbe:
             "base_url": f"{snapshot.root}/{snapshot.version}",
             "timeout": snapshot.timeout,
             "client_type": "gemini",
-            "_probe_page_only": True,
             "extra_params": {
                 "trust_env": snapshot.trust_env,
                 "force_ipv4": snapshot.force_ipv4,
@@ -851,7 +854,9 @@ class GeminiProviderProbe:
                 "gemini": {"api_version": snapshot.version},
             },
         }
-        await GeminiChatClient().list_models(model_set=model, timeout=timeout)
+        await GeminiChatClient().list_models(
+            model_set=model, timeout=timeout, first_page_only=True,
+        )
 
     async def check(
         self,

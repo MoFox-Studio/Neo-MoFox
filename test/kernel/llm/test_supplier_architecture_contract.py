@@ -135,7 +135,7 @@ async def test_legacy_probe_transport_failure_is_safe_and_isolated(monkeypatch: 
         return original(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
-    result = await get_provider_probe("openai").check([
+    result = await get_provider_probe("bedrock").check([
         {"base_url": "https://offline.invalid", "api_key": "offline-key"},
         {"base_url": "https://offline.invalid", "api_key": "offline-key"},
     ], 1)

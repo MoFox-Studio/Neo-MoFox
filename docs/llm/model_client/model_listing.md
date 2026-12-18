@@ -56,9 +56,12 @@ async def list_models(
 | OpenAI Chat Completions | OpenAI SDK | 返回统一模型条目并支持分页 |
 | OpenAI Responses | 继承 OpenAI 适配器能力 | 复用 OpenAI SDK 模型列表实现 |
 | Gemini Developer API | Google GenAI SDK | 完整清单使用 `page_size=100` 并支持分页；去除模型 ID 的 `models/` 前缀 |
-| Anthropic | 独立 HTTP 请求 | 使用 Bearer 认证读取模型列表，并支持分页 |
+| Anthropic 官方 API | 单次列表调用复用的临时 HTTP 客户端 | 使用 SDK 一致的 `x-api-key` 与 `anthropic-version` 认证头并支持分页 |
+| Anthropic 兼容网关 | 单次列表调用复用的临时 HTTP 客户端 | 保留 Bearer 认证约定并支持分页 |
 
-模型列表请求使用独占的临时传输资源，不借用生成侧连接池；调用完成或失败后由本次操作释放资源。`timeout` 和供应商配置中的超时取较小值，作为整次分页查询共用的预算；超时不会返回部分清单。
+模型列表请求使用独占的临时传输资源，不借用生成侧连接池；调用完成或失败后由本次操作释放资源。Anthropic 全部页面共享同一个临时 HTTP 客户端。`timeout` 和供应商配置中的超时取较小值，作为整次分页查询共用的预算；每页请求传入剩余预算，超时不会返回部分清单。
+
+`ModelLister.list_models(..., first_page_only=True)` 是可选的首页探测参数，ProviderProbe 用它表达只检查首个 HTTP 响应；常规清单调用默认遍历所有可用分页。该控制参数与业务配置字典分离。
 
 插件可直接用 [`llm_api.list_provider_models()`](../../guides/plugin-authoring/10-llm-api.md#按供应商名称发现远端模型) 按供应商名称列举模型，无需自行组装包含凭据的 `model_set`，也不要求本地已有模型。
 

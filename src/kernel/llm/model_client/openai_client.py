@@ -11,9 +11,15 @@ from __future__ import annotations
 # 接口上。timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
 # 这样当前文件可以更聚焦在 provider 特有的 payload 映射和 SDK 行为上。
 
-import pybase64 as base64
+import asyncio
+import httpx
 import json
+import math
+import pybase64 as base64
 import threading
+from openai import AsyncOpenAI
+from openai.pagination import AsyncCursorPage
+from openai.types import Model
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
@@ -830,13 +836,18 @@ class OpenAIChatClient:
 
 
     async def list_models(
-        self, *, model_set: Any, timeout: float
+        self,
+        *,
+        model_set: Any,
+        timeout: float,
+        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """用独占 OpenAI SDK 客户端完整列出当前模型。
 
         Args:
             model_set: 单个模型的传输配置，读取凭据、端点与 HTTP 覆盖项。
             timeout: 整次清单查询的秒级预算，会与模型配置取较小值。
+            first_page_only: 仅获取首页，用于供应商可达性检查。
 
         Returns:
             按 SDK 分页顺序排列的统一模型条目；合法空页返回空列表。
@@ -847,13 +858,6 @@ class OpenAIChatClient:
             TimeoutError: 全部页面共用的查询预算耗尽。
             Exception: OpenAI SDK 或底层 HTTP 请求失败。
         """
-        import asyncio
-        import math
-        import httpx
-        from openai import AsyncOpenAI
-        from openai.pagination import AsyncCursorPage
-        from openai.types import Model
-
         if not isinstance(model_set, dict):
             raise TypeError("OpenAIChatClient 期望 model_set 为单个模型配置 dict")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
@@ -902,7 +906,7 @@ class OpenAIChatClient:
             while True:
                 request_options: dict[str, Any] = {
                     "params": query,
-                    "timeout": effective_timeout,
+                    "timeout": max(0.001, deadline - asyncio.get_running_loop().time()),
                 }
                 if extra_headers:
                     request_options["headers"] = extra_headers
@@ -912,8 +916,10 @@ class OpenAIChatClient:
                         cast_to=AsyncCursorPage[Model],
                         options=request_options,
                     )
-                if model_set.get("_probe_page_only") is True:
+                if first_page_only:
                     break
+                if page.data is None:
+                    raise LLMAPIError("OpenAI model listing returned an invalid response")
                 for item in page.data:
                     model_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
                     if not model_id:
@@ -940,7 +946,7 @@ class OpenAIChatClient:
                     else getattr(last_item, "id", None)
                 )
                 if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                    break
+                    raise LLMAPIError("OpenAI model listing returned an invalid pagination cursor")
                 seen_cursors.add(next_cursor)
                 query["after"] = next_cursor
             return models

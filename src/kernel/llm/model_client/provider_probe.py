@@ -3,17 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-
 from ..exceptions import LLMProviderUnavailableError
 from . import gemini_client, registry
 from .base import ModelLister
 from .probe_contract import ProviderProbe, ProviderProbeResult
 from .registry import resolve_client_type
 from .shared import fetch_models_via_http
-
-_ORIGINAL_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
-
 
 class _AdapterModelsProbe:
     """通过 registry 选中的 ModelLister 执行非生成模型列表探测。"""
@@ -49,11 +44,13 @@ class _AdapterModelsProbe:
         del provider_only
         results: list[ProviderProbeResult] = []
         for entry in entries:
-            if not entry.get("api_key") or httpx.AsyncClient is not _ORIGINAL_HTTPX_ASYNC_CLIENT:
+            if not entry.get("api_key"):
                 results.extend(await _LegacyModelsProbe().check([entry], timeout))
                 continue
             try:
-                await self._lister.list_models(model_set={**entry, "_probe_page_only": True}, timeout=timeout)
+                await self._lister.list_models(
+                    model_set=entry, timeout=timeout, first_page_only=True,
+                )
             except Exception as error:
                 status = getattr(error, "status_code", None)
                 if isinstance(status, int):

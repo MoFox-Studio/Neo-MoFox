@@ -62,17 +62,10 @@ async def test_runtime_contract_and_owned_close(monkeypatch: pytest.MonkeyPatch)
     " JEV ", " TYPE_SAFE ", " TYPESAFE ", " JEV_API ", " JEV_CLIENT ",
     " TYPESAFE_AI ", " TYPESAFE_SYSTEM_ONE ",
 ])
-def test_removed_provider_probe_rejected_before_http(
-    monkeypatch: pytest.MonkeyPatch, client_type: str,
-) -> None:
-    """已移除类型在选择探测器时拒绝，不构造 HTTP 客户端或返回跳过结果。"""
+def test_removed_provider_probe_rejected_before_http(client_type: str) -> None:
+    """已移除类型在选择探测器时拒绝，不创建客户端或返回跳过结果。"""
     from src.kernel.llm.model_client import provider_probe
 
-    def forbidden_client(**kwargs: Any) -> httpx.AsyncClient:
-        """拒绝创建网络客户端。"""
-        raise AssertionError("已移除类型不得创建 HTTP 客户端")
-
-    monkeypatch.setattr(provider_probe.httpx, "AsyncClient", forbidden_client)
     with pytest.raises(exceptions.LLMProviderUnavailableError, match="不支持的 client_type") as error:
         provider_probe.get_provider_probe(client_type)
     assert "jev_api" not in str(error.value)
@@ -313,8 +306,7 @@ async def test_probe_cancellation_closes_without_visiting_next_group(monkeypatch
 @pytest.mark.asyncio
 async def test_legacy_models_http_status_is_not_request_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """旧协议保留 Bearer GET 和 4xx 状态报告，不调用 raise_for_status。"""
-    from src.kernel.llm.model_client import provider_probe
-    original = httpx.AsyncClient
+    from src.kernel.llm.model_client import anthropic_client, provider_probe
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -324,11 +316,11 @@ async def test_legacy_models_http_status_is_not_request_failure(monkeypatch: pyt
         assert str(request.url) == "https://probe.invalid/v1beta/models"
         return httpx.Response(403, text="private-upstream-body")
 
-    def factory(**kwargs: Any) -> httpx.AsyncClient:
-        """注入离线传输，不改变真实 HTTPX 客户端行为。"""
-        return original(transport=httpx.MockTransport(handler), **kwargs)
-
-    monkeypatch.setattr(provider_probe.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(
+        anthropic_client,
+        "build_httpx_transport",
+        lambda *, force_ipv4: httpx.MockTransport(handler),
+    )
     result = (await provider_probe.get_provider_probe("anthropic").check([entry()], 1))[0]
     assert result.status == "available" and "HTTP 403" in result.detail
     assert "private-upstream-body" not in result.detail and len(requests) == 1

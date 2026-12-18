@@ -18,7 +18,7 @@ from src.kernel.llm.model_client import (
     OpenAIChatClient,
     ProviderModelInfo,
 )
-from src.kernel.llm.model_client import gemini_client, openai_client, provider_probe, shared
+from src.kernel.llm.model_client import anthropic_client, gemini_client, openai_client, provider_probe, shared
 
 
 def _entry(client_type: str, **changes: Any) -> dict[str, Any]:
@@ -68,7 +68,9 @@ async def test_provider_model_info_is_frozen_and_protocol_is_runtime_shape() -> 
     class FakeLister:
         """返回固定模型的离线 ModelLister 替身。"""
 
-        async def list_models(self, *, model_set: Any, timeout: float) -> list[ProviderModelInfo]:
+        async def list_models(
+            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        ) -> list[ProviderModelInfo]:
             """返回与输入无关的固定条目，证明协议只约束公开方法。"""
             assert model_set["api_key"] == "offline-key"
             assert timeout == 1.0
@@ -118,11 +120,14 @@ async def test_listing_timeout_covers_all_pages(
     elapsed = 0.0
     transports: list[_TrackingTransport] = []
     requests: list[httpx.Request] = []
+    request_timeouts: list[float | None] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        """每页推进六秒虚拟时间，并给已到期的计时器一次执行机会。"""
+        """每页推进六秒虚拟时间并记录真实请求使用的剩余超时。"""
         nonlocal elapsed
         requests.append(request)
+        request_timeout = request.extensions.get("timeout", {}).get("read")
+        request_timeouts.append(request_timeout)
         elapsed += 6.0
         ready = asyncio.Event()
         loop.call_soon(ready.set)
@@ -140,13 +145,17 @@ async def test_listing_timeout_covers_all_pages(
         return transport
 
     monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
-    monkeypatch.setattr(openai_client if client_type == "openai" else shared, "build_httpx_transport", make_transport)
+    transport_owner = openai_client if client_type == "openai" else anthropic_client
+    monkeypatch.setattr(transport_owner, "build_httpx_transport", make_transport)
     config_timeout, call_timeout = (10.0, 30.0) if budget_from_config else (30.0, 10.0)
     with pytest.raises(TimeoutError):
         await ModelClientRegistry().list_models_for_model(
             _entry(client_type, timeout=config_timeout), timeout=call_timeout,
         )
     assert len(requests) == 2
+    assert request_timeouts[0] is not None
+    assert request_timeouts[1] is not None
+    assert request_timeouts[1] < request_timeouts[0]
     assert all(transport.closed for transport in transports)
 
 
@@ -165,8 +174,8 @@ async def test_adapter_probe_counts_http_responses_and_only_checks_first_page(
         })
 
     transport = _TrackingTransport(handler)
-    monkeypatch.setattr(shared if client_type == "anthropic" else openai_client,
-                        "build_httpx_transport", lambda *, force_ipv4: transport)
+    transport_owner = anthropic_client if client_type == "anthropic" else openai_client
+    monkeypatch.setattr(transport_owner, "build_httpx_transport", lambda *, force_ipv4: transport)
     result, = await provider_probe.get_provider_probe(client_type).check([_entry(client_type)], 1.0)
     assert (result.status, result.groups, result.covered_models) == ("available", 1, 0)
     assert result.detail == f"HTTP {status}（非生成检查）"
@@ -275,7 +284,7 @@ async def test_anthropic_list_models_uses_bearer_pagination_and_epoch_seconds(
         )
 
     transport = _TrackingTransport(handler)
-    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: transport)
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: transport)
     result = await AnthropicChatClient().list_models(
         model_set=_entry("anthropic", base_url="https://offline.invalid"),
         timeout=2.0,
@@ -293,12 +302,35 @@ async def test_anthropic_list_models_uses_bearer_pagination_and_epoch_seconds(
 
 
 @pytest.mark.asyncio
+async def test_anthropic_official_endpoint_uses_sdk_authentication_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """官方 Anthropic API 使用 x-api-key 与版本头，兼容网关继续使用 Bearer。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        """验证官方端点认证契约并返回合法空列表。"""
+        assert request.url.path == "/v1/models"
+        assert request.headers["x-api-key"] == "offline-key"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json={"data": [], "has_more": False})
+
+    transport = _TrackingTransport(handler)
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    result = await AnthropicChatClient().list_models(
+        model_set=_entry("anthropic", base_url="https://api.anthropic.com/v1"),
+        timeout=1.0,
+    )
+    assert result == []
+    assert len(transport.requests) == 1 and transport.closed
+
+
+@pytest.mark.asyncio
 async def test_anthropic_list_models_does_not_turn_http_failure_into_empty_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Anthropic 非成功状态是清单失败，不与合法空列表混淆。"""
     transport = _TrackingTransport(lambda request: httpx.Response(403, json={"error": "denied"}))
-    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: transport)
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: transport)
     with pytest.raises(LLMAPIError) as error:
         await AnthropicChatClient().list_models(
             model_set=_entry("anthropic", base_url="https://offline.invalid"),
@@ -367,8 +399,7 @@ async def test_gemini_probe_requests_only_one_small_page(
     transport = _TrackingTransport(handler)
     monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
     result = await GeminiChatClient().list_models(
-        model_set=_entry("gemini", _probe_page_only=True),
-        timeout=2.0,
+        model_set=_entry("gemini"), timeout=2.0, first_page_only=True,
     )
     assert result == [ProviderModelInfo("gemini-one")]
     assert len(transport.requests) == 1
@@ -390,7 +421,9 @@ async def test_registry_dispatches_injected_lister_and_rejects_unsupported_type(
     class FakeLister:
         """记录 registry 传入的模型配置与超时。"""
 
-        async def list_models(self, *, model_set: Any, timeout: float) -> list[ProviderModelInfo]:
+        async def list_models(
+            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        ) -> list[ProviderModelInfo]:
             """返回一个固定的注册表结果。"""
             assert model_set["model_identifier"] == "offline-model"
             assert timeout == 4.0
@@ -411,21 +444,23 @@ async def test_runtime_probe_reuses_registry_lister_without_exposing_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """测活通过 registry 选列表能力，只返回可达性状态而不返回模型清单。"""
-    calls: list[tuple[Any, float]] = []
+    calls: list[tuple[Any, float, bool]] = []
 
     class FakeLister:
         """提供离线列表能力供测活验证复用。"""
 
-        async def list_models(self, *, model_set: Any, timeout: float) -> list[ProviderModelInfo]:
+        async def list_models(
+            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        ) -> list[ProviderModelInfo]:
             """记录调用并返回一个模型。"""
-            calls.append((model_set, timeout))
+            calls.append((model_set, timeout, first_page_only))
             return [ProviderModelInfo("hidden-model")]
 
     monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: FakeLister())
     result = await provider_probe.get_provider_probe("openai").check([_entry("openai")], 1.0)
     assert result[0].status == "available"
     assert "hidden-model" not in result[0].detail
-    assert calls and calls[0][1] == 1.0
+    assert calls and calls[0][1:] == (1.0, True)
 
 
 @pytest.mark.asyncio
@@ -461,10 +496,10 @@ async def test_shared_http_rejects_invalid_transport_inputs_and_handles_non_json
 
 
 @pytest.mark.asyncio
-async def test_openai_list_models_stops_on_repeated_cursor_and_closes_sdk(
+async def test_openai_list_models_rejects_repeated_cursor_and_closes_sdk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """OpenAI 收到重复游标时安全停止，避免兼容网关造成无限分页。"""
+    """OpenAI 收到重复游标时明确报 API 错误，与 Anthropic 契约一致。"""
     def handler(request: httpx.Request) -> httpx.Response:
         """返回相同游标的连续页。"""
         return httpx.Response(
@@ -478,9 +513,23 @@ async def test_openai_list_models_stops_on_repeated_cursor_and_closes_sdk(
 
     transport = _TrackingTransport(handler)
     monkeypatch.setattr(openai_client, "build_httpx_transport", lambda *, force_ipv4: transport)
-    result = await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
-    assert result == [ProviderModelInfo("same-cursor"), ProviderModelInfo("same-cursor")]
+    with pytest.raises(LLMAPIError, match="invalid pagination cursor"):
+        await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
     assert len(transport.requests) == 2 and transport.closed
+
+
+@pytest.mark.asyncio
+async def test_openai_list_models_rejects_null_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI 返回 null 数据时报告非法响应，而不触发无关迭代 TypeError。"""
+    transport = _TrackingTransport(
+        lambda request: httpx.Response(200, json={"object": "list", "data": None, "has_more": False})
+    )
+    monkeypatch.setattr(openai_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    with pytest.raises(LLMAPIError, match="invalid response"):
+        await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
+    assert transport.closed
 
 
 @pytest.mark.asyncio
@@ -495,8 +544,8 @@ async def test_openai_list_models_stops_when_page_has_no_cursor(
         )
     )
     monkeypatch.setattr(openai_client, "build_httpx_transport", lambda *, force_ipv4: transport)
-    result = await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
-    assert result == []
+    with pytest.raises(LLMAPIError, match="invalid pagination cursor"):
+        await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
     assert len(transport.requests) == 1 and transport.closed
 
 
@@ -521,8 +570,6 @@ async def test_openai_constructor_failure_closes_temporary_http(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OpenAI SDK 构造失败时仍关闭尚未移交的临时 HTTP 客户端。"""
-    import openai
-
     class BrokenClient:
         """构造即失败的离线 SDK 替身。"""
 
@@ -532,9 +579,24 @@ async def test_openai_constructor_failure_closes_temporary_http(
 
     transport = _TrackingTransport(lambda request: httpx.Response(200, json={}))
     monkeypatch.setattr(openai_client, "build_httpx_transport", lambda *, force_ipv4: transport)
-    monkeypatch.setattr(openai, "AsyncOpenAI", BrokenClient)
+    monkeypatch.setattr(openai_client, "AsyncOpenAI", BrokenClient)
     with pytest.raises(RuntimeError, match="offline SDK constructor"):
         await OpenAIChatClient().list_models(model_set=_entry("openai"), timeout=1.0)
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_anthropic_list_models_rejects_non_json_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anthropic 非 JSON 响应映射为列表 API 错误，并关闭单次客户端。"""
+    transport = _TrackingTransport(lambda request: httpx.Response(200, text="not-json"))
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    with pytest.raises(LLMAPIError, match="invalid JSON"):
+        await AnthropicChatClient().list_models(
+            model_set=_entry("anthropic", base_url="https://offline.invalid"),
+            timeout=1.0,
+        )
     assert transport.closed
 
 
@@ -559,7 +621,7 @@ async def test_anthropic_list_models_rejects_malformed_pages_and_bad_cursors(
     ]
     for payload, should_raise, expected in cases:
         transport = _TrackingTransport(lambda request, payload=payload: httpx.Response(200, json=payload))
-        monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4, transport=transport: transport)
+        monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4, transport=transport: transport)
         if should_raise:
             with pytest.raises(LLMAPIError):
                 await AnthropicChatClient().list_models(
@@ -635,7 +697,7 @@ async def test_runtime_probe_maps_lister_errors_to_safe_statuses(
             """每次调用抛出当前离线错误的列表替身。"""
 
             async def list_models(
-                self, *, model_set: Any, timeout: float
+                self, *, model_set: Any, timeout: float, first_page_only: bool = False,
             ) -> list[ProviderModelInfo]:
                 """抛出外层测试指定的错误。"""
                 raise error

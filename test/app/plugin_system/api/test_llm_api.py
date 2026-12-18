@@ -22,7 +22,7 @@ from src.app.plugin_system.api import llm_api
 from src.core.config.model_config import APIProviderSection, ModelConfig
 from src.kernel.llm import ModelSet
 from src.kernel.llm.exceptions import LLMAPIError, LLMProviderUnavailableError
-from src.kernel.llm.model_client import shared
+from src.kernel.llm.model_client import anthropic_client
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ async def test_list_provider_models_uses_named_config_without_models(
         data = [{"id": "remote", "display_name": "Remote"}] if len(keys) == 1 else []
         return httpx.Response(200, json={"data": data})
 
-    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
     assert "list_provider_models" in llm_api.__all__
     assert catalog_config.models == []
     assert await llm_api.list_provider_models("local-catalog", timeout=1.0) == [
@@ -74,7 +74,7 @@ async def test_list_provider_models_rejects_unknown_or_unsupported_before_http(
         """保证参数错误在创建 HTTP 资源前被拒绝。"""
         pytest.fail("不可创建传输")
 
-    monkeypatch.setattr(shared, "build_httpx_transport", forbidden)
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", forbidden)
     with pytest.raises(expected):
         await llm_api.list_provider_models(name)
 
@@ -87,7 +87,7 @@ async def test_list_provider_models_propagates_http_failure(
         """模拟供应商拒绝读取模型目录。"""
         return httpx.Response(403, text="private-response-body")
 
-    monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
     with pytest.raises(LLMAPIError) as error:
         await llm_api.list_provider_models("local-catalog")
     assert error.value.status_code == 403

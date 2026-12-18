@@ -16,6 +16,9 @@ import json
 import math
 import threading
 from collections.abc import Mapping
+from urllib.parse import urlsplit
+
+import httpx
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, cast
 
@@ -31,7 +34,6 @@ from ..request_trace import provider_attempt, start_provider
 from .shared import (
     build_httpx_timeout,
     extract_model_transport_params,
-    fetch_models_via_http,
     inject_reason_parameter,
     log_provider_request_body,
     normalize_schema_for_grammar,
@@ -452,8 +454,6 @@ class AnthropicChatClient:
         except ImportError as exc:
             raise LLMConfigurationError("Anthropic SDK 未安装，请先安装 anthropic 依赖") from exc
 
-        import httpx
-
         # 统一复用共享 timeout builder，确保所有 provider 客户端应用同一套
         # httpx timeout 策略。
         timeout_config = build_httpx_timeout(timeout)
@@ -480,13 +480,18 @@ class AnthropicChatClient:
         return client
 
     async def list_models(
-        self, *, model_set: Any, timeout: float
+        self,
+        *,
+        model_set: Any,
+        timeout: float,
+        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """用独占 HTTP 客户端列出 Anthropic ``/models`` 的完整分页。
 
         Args:
-            model_set: 单个模型的传输配置，读取 Bearer 凭据与 HTTP 选项。
+            model_set: 单个模型的传输配置，读取凭据、端点与 HTTP 选项。
             timeout: 整次清单查询的秒级预算，会与模型配置取较小值。
+            first_page_only: 仅获取首页，用于供应商可达性检查。
 
         Returns:
             按远端分页顺序排列的统一模型条目；合法空列表返回空数组。
@@ -521,73 +526,89 @@ class AnthropicChatClient:
             raise ValueError("model timeout must be a positive finite number")
         effective_timeout = min(float(timeout), model_timeout) if model_timeout is not None else float(timeout)
         endpoint = base_url or "https://api.anthropic.com/v1"
-        # 认证方式固定为历史 Bearer；自定义 Authorization 不应改变公共契约。
-        safe_headers = {
+        is_official_api = urlsplit(endpoint).hostname == "api.anthropic.com"
+        headers = {
             key: value
             for key, value in extra_headers.items()
-            if key.casefold() != "authorization"
+            if key.casefold() not in {"authorization", "x-api-key", "anthropic-version"}
         }
+        if is_official_api:
+            headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+        elif api_key:
+            # OpenAI-compatible custom gateways historically use Bearer authentication.
+            headers["Authorization"] = f"Bearer {api_key}"
 
         models: list[ProviderModelInfo] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
         deadline = asyncio.get_running_loop().time() + effective_timeout
-        while True:
-            query = dict(extra_query)
-            if cursor is not None:
-                query["after_id"] = cursor
-            async with asyncio.timeout_at(deadline):
-                status, payload = await fetch_models_via_http(
-                    endpoint,
-                    api_key,
-                    effective_timeout,
-                    trust_env,
-                    force_ipv4,
-                    safe_headers,
-                    query=query,
-                )
-            if status < 200 or status >= 300:
-                raise LLMAPIError(
-                    f"Anthropic model listing failed with HTTP {status}",
-                    status_code=status,
-                )
-            if model_set.get("_probe_page_only") is True:
-                break
-            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-                raise LLMAPIError("Anthropic model listing returned an invalid response")
-            for item in payload["data"]:
-                if not isinstance(item, dict) or not item.get("id"):
-                    continue
-                created_raw = item.get("created_at")
-                created_at: int | None = None
-                if isinstance(created_raw, int) and not isinstance(created_raw, bool):
-                    created_at = created_raw
-                elif isinstance(created_raw, str):
-                    try:
-                        parsed = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=timezone.utc)
-                        created_at = int(parsed.timestamp())
-                    except ValueError:
-                        created_at = None
-                models.append(
-                    ProviderModelInfo(
-                        model_id=str(item["id"]),
-                        display_name=(
-                            str(item["display_name"])
-                            if item.get("display_name") is not None
-                            else None
-                        ),
-                        created_at=created_at,
+        client_kwargs: dict[str, Any] = {
+            "timeout": build_httpx_timeout(effective_timeout),
+            "trust_env": trust_env,
+            "follow_redirects": False,
+        }
+        transport = build_httpx_transport(force_ipv4=force_ipv4)
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            while True:
+                query = dict(extra_query)
+                if cursor is not None:
+                    query["after_id"] = cursor
+                remaining = max(0.001, deadline - asyncio.get_running_loop().time())
+                async with asyncio.timeout_at(deadline):
+                    response = await client.get(
+                        endpoint.rstrip("/") + "/models",
+                        headers=headers,
+                        params=query,
+                        timeout=build_httpx_timeout(remaining),
                     )
-                )
-            if not payload.get("has_more"):
-                break
-            next_cursor = payload.get("last_id") or payload.get("after_id")
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                raise LLMAPIError("Anthropic model listing returned an invalid pagination cursor")
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
+                if response.status_code < 200 or response.status_code >= 300:
+                    raise LLMAPIError(
+                        f"Anthropic model listing failed with HTTP {response.status_code}",
+                        status_code=response.status_code,
+                    )
+                try:
+                    payload = response.json()
+                except ValueError as error:
+                    raise LLMAPIError("Anthropic model listing returned invalid JSON") from error
+                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                    raise LLMAPIError("Anthropic model listing returned an invalid response")
+                if first_page_only:
+                    break
+                for item in payload["data"]:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    created_raw = item.get("created_at")
+                    created_at: int | None = None
+                    if isinstance(created_raw, int) and not isinstance(created_raw, bool):
+                        created_at = created_raw
+                    elif isinstance(created_raw, str):
+                        try:
+                            parsed = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                            if parsed.tzinfo is None:
+                                parsed = parsed.replace(tzinfo=timezone.utc)
+                            created_at = int(parsed.timestamp())
+                        except ValueError:
+                            created_at = None
+                    models.append(
+                        ProviderModelInfo(
+                            model_id=str(item["id"]),
+                            display_name=(
+                                str(item["display_name"])
+                                if item.get("display_name") is not None
+                                else None
+                            ),
+                            created_at=created_at,
+                        )
+                    )
+                if not payload.get("has_more"):
+                    break
+                next_cursor = payload.get("last_id") or payload.get("after_id")
+                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                    raise LLMAPIError("Anthropic model listing returned an invalid pagination cursor")
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
         return models
 
     async def create(
