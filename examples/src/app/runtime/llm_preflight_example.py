@@ -20,8 +20,8 @@ async def main() -> None:
         for name in ("first", "second")
     ], models=[])
     with patch("src.core.utils.llm_provider.preflight_provider", side_effect=[
-        [ProviderProbeResult("unverified", "离线示例：未收到响应")],
-        [ProviderProbeResult("available", "离线示例：端点可达", groups=1)],
+        [ProviderProbeResult("unverified", "HTTP 403（非生成检查），未验证")],
+        [ProviderProbeResult("available", "HTTP 204（非生成检查）", groups=1)],
     ]):
         results = await preflight_llm_providers(config, timeout=1.0, trust_env=False)
     for result in results:

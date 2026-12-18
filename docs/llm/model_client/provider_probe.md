@@ -6,14 +6,19 @@
 
 - Bot 在配置和日志就绪后调用 `src/app/runtime/llm_preflight.py` 的 `run_llm_preflight()`。该模块判断预检开关，通过 `preflight_llm_providers()` 并发调用单供应商入口，按配置顺序记录结果并更新界面。停机时仍由 Bot 等待活动任务退出后安排默认资源回收。
 - `src/core/utils/llm_provider.py` 的 `preflight_provider()` 为单个供应商准备输入。需要模型条目时复用 `ModelConfig.get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
-- `get_provider_probe(client_type)` 选择测活能力；探测器只接收技术条目，不读取 Core 或 App 配置。OpenAI、Responses、Anthropic 与 Gemini 的测活复用相应的模型列表实现。
+- `get_provider_probe(client_type, *, registry=None)` 按注册表中的能力声明选择策略。显式注入或替换的列表能力优先；有密钥时调用其 `list_models(..., first_page_only=True)`，不收集返回的模型，也不凭空补写 HTTP 状态码。
 - 插件查询完整清单时，`llm_api.list_provider_models()` 直接委托 Core 的 `list_provider_models()`，不经过启动预检。后者先用 `get_model_lister(client_type)` 确认默认适配器支持清单，再获取密钥。持有自定义注册表的调用方可用 `ModelClientRegistry.list_models_for_model()` 按注入的客户端分发，详见[模型列表公共能力](./model_listing.md)。
-- 测活只检查首个响应，不收集或报告完整模型清单，也不发送生成请求。Gemini 使用官方 `google-genai` SDK 并设置 `page_size=1`；探测使用独占临时资源，不借用生成池。OpenAI 与 Anthropic 的 HTTP 状态仍可作为端点可达性信息，例如 403 说明收到服务端响应，但不证明认证、生成权限或配额可用。
+- OpenAI、Responses 通过 SDK 获取原始 HTTP 响应，Anthropic 直接请求 `/models`。允许匿名检查的协议在空密钥时移除 `Authorization`，保留附加请求头、查询参数、环境代理策略、IPv4 设置和供应商超时上限。
+- Gemini 按传输快照去重，每组用独占临时客户端请求一次 `GET /{version}/models?pageSize=1`。这里不调用 SDK 的列表分页器，也不借用生成池。
 - Jev、Vertex AI 和无效 `client_type` 在请求前拒绝；已识别的 Bedrock 保留原有 legacy 测活路径，不代表它支持公共模型列表能力。
 
-轻量共享契约 `probe_contract.py` 不依赖 adapter，`provider_probe.py` 重导出同一类型。探测结果 `ProviderProbeResult` 仅含状态 `available/unverified/unsupported`、安全说明、模型覆盖数量、分组数量和条目／组序号；App 的 `preflight_llm_providers()` 按配置顺序追加供应商序号，便于定位而不输出敏感名称。不返回 SDK、池、lease、凭据、URL、模型清单或响应原文。`available` 仅说明该非生成探测完成，不保证模型生成、认证配额或计费可用。
+## 如何解读结果
 
-列表入口不静默降级到其他协议，缺少列表能力时会明确报告不支持；HTTP/SDK 错误不会被伪装成空清单。启动测活对普通错误按既有条目隔离规则处理，取消继续传播。
+内置测活只判断首个响应的 HTTP 状态，不解析 JSON、不跟随游标、不发送生成请求。只有 2xx 且临时资源成功关闭才记为 `available`，例如 `HTTP 204（非生成检查）`。这不保证指定模型可以生成或账户仍有配额。
+
+所有非 2xx（包括 403、404、429 和 501）、配置错误、超时、协议异常和清理失败均记为 `unverified`，`groups=0`。普通错误逐项隔离，取消与系统控制异常继续传播。`probe_contract.py` 的 `unsupported` 字面值仅为类型兼容保留。
+
+`ProviderProbeResult` 只携带安全说明、覆盖模型数、成功组数与条目或分组序号。App 按配置顺序追加供应商序号；日志不包含密钥、URL、模型清单或响应原文。完整清单查询会向调用方抛出错误，不能用测活结果替代。
 
 ## 资源所有权
 
