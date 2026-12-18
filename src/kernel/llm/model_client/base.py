@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol
+from typing import Any, AsyncIterator, Protocol, runtime_checkable
 
 from ..payload import LLMPayload, LLMUsable, ReasoningText
 from ..provider_state import ProviderReplayState
@@ -18,6 +18,7 @@ class ProviderModelInfo:
     created_at: int | None = None
 
 
+@runtime_checkable
 class ModelLister(Protocol):
     """可选能力：列出供应商当前可用的模型。"""
 

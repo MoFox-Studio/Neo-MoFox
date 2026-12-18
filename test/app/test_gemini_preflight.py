@@ -19,7 +19,7 @@ from src.core.config.model_config import APIProviderSection, ModelConfig, ModelI
     ("https://gateway.invalid/proxy", "v1", "/proxy/v1/models"),
 ])
 @pytest.mark.parametrize("status", [200, 401, 429, 404, 503, 0])
-async def test_preflight_uses_sdk_list_only(
+async def test_preflight_uses_one_models_get(
     monkeypatch: pytest.MonkeyPatch, base_url: str, version: str | None,
     path: str, status: int,
 ) -> None:
@@ -74,10 +74,11 @@ async def test_preflight_uses_sdk_list_only(
         for item in options
     )
     assert "fixture-secret-key" not in str(bot.logger.mock_calls)
-    if status == 404:
-        assert "跳过不支持 models.list" in str(bot.logger.info.mock_calls)
-    elif status != 200:
+    assert requests[0].url.params["pageSize"] == "1"
+    if status != 200:
         assert bot.logger.warning.called
+        if status:
+            assert f"HTTP {status}" in str(bot.logger.warning.mock_calls)
 
 
 async def test_shutdown_closes_gemini_even_when_shutdown_fails(monkeypatch: pytest.MonkeyPatch) -> None:

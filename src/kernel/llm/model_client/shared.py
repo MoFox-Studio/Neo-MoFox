@@ -7,15 +7,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
-from collections.abc import Mapping
+import math
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 from src.kernel.llm.payload.tooling import LLMUsable
 from src.kernel.network import build_httpx_transport
 
+from ..exceptions import LLMAPIError
 from ..observation import capture_provider_request
+from .base import ProviderModelInfo
 
 
 def build_httpx_timeout(timeout: float | None) -> Any:
@@ -25,64 +31,198 @@ def build_httpx_timeout(timeout: float | None) -> Any:
     return _build_httpx_timeout(timeout)
 
 
-async def fetch_models_via_http(
-    base_url: str,
-    api_key: str,
-    timeout: float,
-    trust_env: bool,
-    force_ipv4: bool,
-    headers: Mapping[str, str] | None = None,
-    *,
-    query: Mapping[str, object] | None = None,
-) -> tuple[int, Any]:
-    """用独占 HTTP 客户端请求 ``/models`` 并返回状态码与 JSON 数据。
+def _positive_timeout(value: Any, *, label: str) -> float:
+    """将秒级超时规范化为正有限数，拒绝布尔和非数值输入。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a positive finite number")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{label} must be a positive finite number")
+    return float(value)
 
-    Args:
-        base_url: 供应商服务根地址，不包含 ``/models`` 后缀。
-        api_key: 可选 Bearer 凭据；空值时不添加认证头。
-        timeout: 本次请求的秒级超时。
-        trust_env: 是否信任环境代理变量。
-        force_ipv4: 是否使用共享的 IPv4 传输策略。
-        headers: 额外请求头，调用方可用于兼容网关标记。
-        query: 可选查询参数，例如 Anthropic 的 ``after_id`` 游标。
 
-    Returns:
-        ``(HTTP 状态码, JSON 解析结果)``；非 JSON 响应的 body 返回 ``None``。
+def validate_list_models_request(
+    model_set: Any, timeout: float, *, client_label: str,
+) -> None:
+    """在创建网络资源前校验单个模型字典和清单调用预算。"""
+    if not isinstance(model_set, dict):
+        raise TypeError(f"{client_label} 期望 model_set 为单个模型配置 dict")
+    _positive_timeout(timeout, label="model listing timeout")
 
-    Raises:
-        ValueError: base_url 为空、timeout 非正数或非有限数。
-        httpx.HTTPError: HTTP 客户端无法完成请求。
-    """
-    import math
 
-    if not base_url:
-        raise ValueError("model.base_url cannot be empty")
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("model timeout must be a positive finite number")
+class ListingBudget:
+    """让整次清单或探活调用共享同一绝对截止时间。"""
 
-    request_headers: dict[str, str] = {}
-    if api_key:
-        request_headers["Authorization"] = f"Bearer {api_key}"
-    if headers:
-        request_headers.update({str(key): str(value) for key, value in headers.items()})
+    def __init__(self, timeout: float, model_timeout: float | None = None) -> None:
+        """校验调用预算，并按模型配置的超时取较小值。"""
+        self.timeout = _positive_timeout(timeout, label="model listing timeout")
+        if model_timeout is not None:
+            self.timeout = min(self.timeout, _positive_timeout(model_timeout, label="model timeout"))
+        self._loop = asyncio.get_running_loop()
+        self.deadline = self._loop.time() + self.timeout
 
-    url = base_url.rstrip("/") + "/models"
-    client_kwargs: dict[str, Any] = {
-        "timeout": build_httpx_timeout(timeout),
-        "trust_env": trust_env,
-        "follow_redirects": False,
-    }
-    transport = build_httpx_transport(force_ipv4=force_ipv4)
-    if transport is not None:
-        client_kwargs["transport"] = transport
-    async with httpx.AsyncClient(**client_kwargs) as client:
-        response = await client.get(url, headers=request_headers, params=dict(query or {}))
-        status = response.status_code
+    def remaining(self) -> float:
+        """返回当前剩余秒数，避免向 HTTP 层传入零或负超时。"""
+        return max(0.001, self.deadline - self._loop.time())
+
+
+def advance_pagination_cursor(cursor: Any, seen: set[str]) -> str:
+    """记录合法的新游标；非法或重复游标均视为供应商协议错误。"""
+    if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+        raise LLMAPIError("model listing returned an invalid pagination cursor")
+    seen.add(cursor)
+    return cursor
+
+
+def build_provider_model_info(
+    item: Any, *, created_field: str = "created",
+) -> ProviderModelInfo | None:
+    """从字典或 SDK 条目构造统一模型信息，并将 ISO 时间转换为 UTC 秒。"""
+    def field(name: str) -> Any:
+        """兼容供应商 JSON 字典和 SDK 对象字段。"""
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    model_id = field("id")
+    if not model_id:
+        return None
+    created = field(created_field)
+    created_at: int | None = None
+    if isinstance(created, int) and not isinstance(created, bool):
+        created_at = created
+    elif isinstance(created, str):
         try:
-            payload = response.json()
-        except ValueError:
-            payload = None
-        return status, payload
+            parsed = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            created_at = int(parsed.astimezone(timezone.utc).timestamp())
+        except (ValueError, OverflowError, OSError):
+            pass
+    display_name = field("display_name")
+    owned_by = field("owned_by")
+    return ProviderModelInfo(
+        model_id=str(model_id),
+        display_name=str(display_name) if display_name is not None else None,
+        owned_by=str(owned_by) if owned_by is not None else None,
+        created_at=created_at,
+    )
+
+
+@asynccontextmanager
+async def ephemeral_httpx_client(
+    *, timeout: float, trust_env: bool, force_ipv4: bool,
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    event_hooks: Mapping[str, list[Any]] | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """借用外部客户端或创建并回收独占客户端，支持传输与事件钩子注入。"""
+    timeout = _positive_timeout(timeout, label="model timeout")
+    if client is not None:
+        yield client
+        return
+    if transport is None:
+        transport = build_httpx_transport(force_ipv4=force_ipv4)
+    kwargs: dict[str, Any] = {
+        "timeout": build_httpx_timeout(timeout), "trust_env": trust_env,
+        "follow_redirects": False, "transport": transport,
+    }
+    if event_hooks is not None:
+        kwargs["event_hooks"] = dict(event_hooks)
+    owned_client: httpx.AsyncClient | None = None
+    try:
+        owned_client = httpx.AsyncClient(**kwargs)
+        yield owned_client
+    finally:
+        if owned_client is not None:
+            await owned_client.aclose()
+        elif transport is not None:
+            await transport.aclose()
+
+
+async def request_models_http(
+    base_url: str, api_key: str, timeout: float, trust_env: bool, force_ipv4: bool,
+    headers: Mapping[str, str] | None = None,
+    *, query: Mapping[str, object] | None = None,
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    event_hooks: Mapping[str, list[Any]] | None = None,
+    allow_empty_api_key: bool = False, parse_json: bool = True,
+    api_key_header: str = "Authorization",
+) -> tuple[int, Any, ValueError | None]:
+    """请求 ``GET /models``，返回状态、可选 JSON 及解析错误。
+
+    外部客户端由调用方回收；未传入时使用独占临时客户端。空 key 默认拒绝，
+    显式允许匿名时移除 Authorization；指定认证头使用原始 key，否则使用 Bearer。
+    ``parse_json=False`` 完全跳过正文解析，适用于只需真实状态的探活。
+    """
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("model.base_url cannot be empty")
+    url = httpx.URL(base_url)
+    if url.scheme not in {"http", "https"} or not url.host:
+        raise ValueError("model.base_url must be an absolute HTTP URL")
+    timeout = _positive_timeout(timeout, label="model timeout")
+    if not api_key and not allow_empty_api_key:
+        raise ValueError("model.api_key cannot be empty")
+    request_headers = httpx.Headers(headers or {})
+    if api_key:
+        request_headers[api_key_header] = (
+            f"Bearer {api_key}" if api_key_header.casefold() == "authorization" else api_key
+        )
+    else:
+        request_headers.pop("Authorization", None)
+
+    async def perform(http_client: httpx.AsyncClient) -> tuple[int, Any, ValueError | None]:
+        """借用客户端完成一次请求，并保留正文解析错误供完整清单判断。"""
+        request = http_client.build_request(
+            "GET", base_url.rstrip("/") + "/models", headers=request_headers,
+            params=dict(query or {}), timeout=build_httpx_timeout(timeout),
+        )
+        if not api_key:
+            request.headers.pop("Authorization", None)
+        response = await http_client.send(request, stream=True, auth=None, follow_redirects=False)
+        try:
+            if not parse_json:
+                return response.status_code, None, None
+            await response.aread()
+            try:
+                return response.status_code, response.json(), None
+            except ValueError as error:
+                return response.status_code, None, error
+        finally:
+            await response.aclose()
+
+    async with ephemeral_httpx_client(
+        timeout=timeout, trust_env=trust_env, force_ipv4=force_ipv4,
+        client=client, transport=transport, event_hooks=event_hooks,
+    ) as owned_client:
+        return await perform(owned_client)
+
+
+async def fetch_models_via_http(
+    base_url: str, api_key: str, timeout: float, trust_env: bool, force_ipv4: bool,
+    headers: Mapping[str, str] | None = None,
+    *, query: Mapping[str, object] | None = None,
+) -> tuple[int, Any]:
+    """兼容旧二元返回接口，允许匿名，非法 JSON（含 204）返回 None。"""
+    status, payload, _json_error = await request_models_http(
+        base_url, api_key, timeout, trust_env, force_ipv4, headers,
+        query=query, allow_empty_api_key=True,
+    )
+    return status, payload
+
+
+async def probe_models_http(model_set: Any, timeout: float) -> int:
+    """使用公共配置解析和裁剪预算匿名或带凭据探活，返回真实 HTTP 状态。"""
+    validate_list_models_request(model_set, timeout, client_label="HTTP model probe")
+    (
+        api_key, base_url, model_timeout, trust_env, force_ipv4, _params,
+        headers, query, _body,
+    ) = extract_model_transport_params(model_set, allow_empty_api_key=True)
+    budget = ListingBudget(timeout, model_timeout)
+    async with asyncio.timeout_at(budget.deadline):
+        status, _payload, _json_error = await request_models_http(
+            base_url or "", api_key, budget.remaining(), trust_env, force_ipv4, headers,
+            query=query, allow_empty_api_key=True, parse_json=False,
+        )
+    return status
 
 
 def callable_accepts_reason(callable_obj: Any) -> bool:
@@ -174,19 +314,28 @@ def inject_reason_parameter(
     return input_schema
 
 
+ModelTransportParams = tuple[
+    str, str | None, float | None, bool, bool, dict[str, object],
+    dict[str, str], dict[str, object], dict[str, object],
+]
+
+
+def extract_model_params(model_set: Mapping[str, object]) -> ModelTransportParams:
+    """统一生成调用的传输解析，并保留原有中文配置错误提示。"""
+    try:
+        return extract_model_transport_params(model_set)
+    except ValueError as exc:
+        message = str(exc)
+        if message == "model.api_key cannot be empty":
+            raise ValueError("model.api_key 不能为空") from exc
+        if message == "model.extra_params must be a dict":
+            raise ValueError("model.extra_params 必须是 dict") from exc
+        raise
+
+
 def extract_model_transport_params(
-    model_set: Mapping[str, object],
-) -> tuple[
-    str,
-    str | None,
-    float | None,
-    bool,
-    bool,
-    dict[str, object],
-    dict[str, str],
-    dict[str, object],
-    dict[str, object],
-]:
+    model_set: Mapping[str, object], *, allow_empty_api_key: bool = False,
+) -> ModelTransportParams:
     """提取所有 provider 客户端都会使用的传输层配置。
 
     返回值依次为：
@@ -202,7 +351,7 @@ def extract_model_transport_params(
     配置造成回归。
     """
     api_key = str(model_set.get("api_key") or "")
-    if not api_key:
+    if not api_key and not allow_empty_api_key:
         raise ValueError("model.api_key cannot be empty")
 
     base_url = model_set.get("base_url")
@@ -231,7 +380,7 @@ def extract_model_transport_params(
     extra_query = _coerce_dict(normalized_extra_params.pop("query", None))
     extra_body = _coerce_dict(normalized_extra_params.pop("body", None))
 
-    timeout_float = float(timeout) if isinstance(timeout, (int, float)) else None
+    timeout_float = _positive_timeout(timeout, label="model timeout") if timeout is not None else None
     return (
         api_key,
         base_url,

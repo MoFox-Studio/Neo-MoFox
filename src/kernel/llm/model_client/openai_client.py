@@ -14,10 +14,9 @@ from __future__ import annotations
 import asyncio
 import httpx
 import json
-import math
 import pybase64 as base64
 import threading
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 from openai.pagination import AsyncCursorPage
 from openai.types import Model
 from pathlib import Path
@@ -46,9 +45,15 @@ from ..token_counter import count_payload_tokens
 from .base import ProviderModelInfo, StreamEvent
 from ..request_trace import provider_attempt, start_provider
 from .shared import (
+    ListingBudget,
+    advance_pagination_cursor,
     build_httpx_timeout,
+    build_provider_model_info,
     callable_accepts_reason,
+    ephemeral_httpx_client,
+    extract_model_params,
     extract_model_transport_params,
+    validate_list_models_request,
     log_provider_request_body,
     normalize_schema_for_grammar,
 )
@@ -614,6 +619,86 @@ def _extract_usage(resp: Any) -> dict[str, Any]:
 _ClientCacheKey = tuple[str, str | None, int, float | None, bool, bool]
 
 
+class OpenAIModelLister:
+    """用独占 SDK 和 HTTP 资源提供无状态 OpenAI 模型清单与探活。"""
+
+    async def probe_models(self, *, model_set: Any, timeout: float) -> int:
+        """仅请求首页并返回真实 HTTP 状态，允许成功响应没有 JSON。"""
+        status, _models = await self._request_models(model_set, timeout, probe_only=True)
+        return status
+
+    async def list_models(
+        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+    ) -> list[ProviderModelInfo]:
+        """完整遍历模型页；首页模式复用探活请求，非 2xx 仍然抛错。"""
+        status, models = await self._request_models(model_set, timeout, probe_only=first_page_only)
+        if not 200 <= status < 300:
+            raise LLMAPIError(
+                f"OpenAI model listing failed with HTTP {status}", status_code=status,
+            )
+        return models
+
+    async def _request_models(
+        self, model_set: Any, timeout: float, *, probe_only: bool,
+    ) -> tuple[int, list[ProviderModelInfo]]:
+        """共用配置、绝对预算与 SDK 生命周期，逐页严格校验响应。"""
+        validate_list_models_request(model_set, timeout, client_label="OpenAIModelLister")
+        (
+            api_key, base_url, model_timeout, trust_env, force_ipv4, _params,
+            headers, query, _body,
+        ) = extract_model_transport_params(model_set)
+        budget = ListingBudget(timeout, model_timeout)
+        async with ephemeral_httpx_client(
+            timeout=budget.remaining(), trust_env=trust_env, force_ipv4=force_ipv4,
+            transport=build_httpx_transport(force_ipv4=force_ipv4),
+        ) as http_client:
+            sdk: AsyncOpenAI | None = None
+            try:
+                kwargs: dict[str, Any] = {
+                    "api_key": api_key, "http_client": http_client,
+                    "max_retries": 0, "timeout": budget.remaining(),
+                }
+                if base_url:
+                    kwargs["base_url"] = base_url
+                sdk = AsyncOpenAI(**kwargs)
+                models: list[ProviderModelInfo] = []
+                seen_cursors: set[str] = set()
+                while True:
+                    options: dict[str, Any] = {
+                        "params": query, "timeout": budget.remaining(),
+                    }
+                    if headers:
+                        options["headers"] = headers
+                    async with asyncio.timeout_at(budget.deadline):
+                        if probe_only:
+                            try:
+                                response = await sdk.get("/models", cast_to=httpx.Response, options=options)
+                            except APIStatusError as error:
+                                return error.status_code, []
+                            try:
+                                return response.status_code, []
+                            finally:
+                                await response.aclose()
+                        page: Any = await sdk.get(
+                            "/models", cast_to=AsyncCursorPage[Model], options=options,
+                        )
+                    data = getattr(page, "data", None)
+                    if not isinstance(data, list):
+                        raise LLMAPIError("OpenAI model listing returned an invalid response")
+                    for item in data:
+                        info = build_provider_model_info(item)
+                        if info is not None:
+                            models.append(info)
+                    if not getattr(page, "has_more", False):
+                        return 200, models
+                    last_item = data[-1] if data else None
+                    cursor = last_item.get("id") if isinstance(last_item, dict) else getattr(last_item, "id", None)
+                    query["after"] = advance_pagination_cursor(cursor, seen_cursors)
+            finally:
+                if sdk is not None:
+                    await sdk.close()
+
+
 class OpenAIChatClient:
     """OpenAI 聊天、embedding 与 rerank 客户端。
 
@@ -789,52 +874,6 @@ class OpenAIChatClient:
         with self._lock:
             return self._clients.pop(cache_key, None)
 
-    def _extract_model_params(
-        self, model_set: dict[str, Any]
-    ) -> tuple[
-        str,
-        str | None,
-        float | None,
-        bool,
-        bool,
-        dict[str, Any],
-        dict[str, str],
-        dict[str, Any],
-        dict[str, Any],
-    ]:
-        """从 model_set 提取传输层参数，含 headers/query/body 三个特殊键。"""
-        try:
-            (
-                api_key,
-                base_url,
-                timeout,
-                trust_env,
-                force_ipv4,
-                extra_params,
-                extra_headers,
-                extra_query,
-                extra_body,
-            ) = extract_model_transport_params(model_set)
-        except ValueError as exc:
-            message = str(exc)
-            if message == "model.api_key cannot be empty":
-                raise ValueError("model.api_key 不能为空") from exc
-            if message == "model.extra_params must be a dict":
-                raise ValueError("model.extra_params 必须是 dict") from exc
-            raise
-        return (
-            api_key,
-            base_url,
-            timeout,
-            trust_env,
-            force_ipv4,
-            dict(extra_params),
-            dict(extra_headers),
-            dict(extra_query),
-            dict(extra_body),
-        )
-
-
     async def list_models(
         self,
         *,
@@ -858,103 +897,9 @@ class OpenAIChatClient:
             TimeoutError: 全部页面共用的查询预算耗尽。
             Exception: OpenAI SDK 或底层 HTTP 请求失败。
         """
-        if not isinstance(model_set, dict):
-            raise TypeError("OpenAIChatClient 期望 model_set 为单个模型配置 dict")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            raise ValueError("model listing timeout must be a positive finite number")
-        if not math.isfinite(float(timeout)) or float(timeout) <= 0:
-            raise ValueError("model listing timeout must be a positive finite number")
-
-        (
-            api_key,
-            base_url,
-            model_timeout,
-            trust_env,
-            force_ipv4,
-            _extra_params,
-            extra_headers,
-            extra_query,
-            _extra_body,
-        ) = self._extract_model_params(model_set)
-        if model_timeout is not None and (
-            not math.isfinite(model_timeout) or model_timeout <= 0
-        ):
-            raise ValueError("model timeout must be a positive finite number")
-        effective_timeout = min(float(timeout), model_timeout) if model_timeout is not None else float(timeout)
-
-        http_client = httpx.AsyncClient(
-            timeout=build_httpx_timeout(effective_timeout),
-            trust_env=trust_env,
-            transport=build_httpx_transport(force_ipv4=force_ipv4),
-            follow_redirects=False,
+        return await OpenAIModelLister().list_models(
+            model_set=model_set, timeout=timeout, first_page_only=first_page_only,
         )
-        sdk: AsyncOpenAI | None = None
-        try:
-            kwargs: dict[str, Any] = {
-                "api_key": api_key,
-                "http_client": http_client,
-                "max_retries": 0,
-                "timeout": effective_timeout,
-            }
-            if base_url:
-                kwargs["base_url"] = base_url
-            sdk = AsyncOpenAI(**kwargs)
-            models: list[ProviderModelInfo] = []
-            query = dict(extra_query)
-            seen_cursors: set[str] = set()
-            deadline = asyncio.get_running_loop().time() + effective_timeout
-            while True:
-                request_options: dict[str, Any] = {
-                    "params": query,
-                    "timeout": max(0.001, deadline - asyncio.get_running_loop().time()),
-                }
-                if extra_headers:
-                    request_options["headers"] = extra_headers
-                async with asyncio.timeout_at(deadline):
-                    page: Any = await sdk.get(
-                        "/models",
-                        cast_to=AsyncCursorPage[Model],
-                        options=request_options,
-                    )
-                if first_page_only:
-                    break
-                if page.data is None:
-                    raise LLMAPIError("OpenAI model listing returned an invalid response")
-                for item in page.data:
-                    model_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
-                    if not model_id:
-                        continue
-                    owned_by = item.get("owned_by") if isinstance(item, dict) else getattr(item, "owned_by", None)
-                    created = item.get("created") if isinstance(item, dict) else getattr(item, "created", None)
-                    models.append(
-                        ProviderModelInfo(
-                            model_id=str(model_id),
-                            owned_by=str(owned_by) if owned_by is not None else None,
-                            created_at=(
-                                int(created)
-                                if isinstance(created, int) and not isinstance(created, bool)
-                                else None
-                            ),
-                        )
-                    )
-                if not page.has_more:
-                    break
-                last_item = page.data[-1] if page.data else None
-                next_cursor = (
-                    last_item.get("id")
-                    if isinstance(last_item, dict)
-                    else getattr(last_item, "id", None)
-                )
-                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                    raise LLMAPIError("OpenAI model listing returned an invalid pagination cursor")
-                seen_cursors.add(next_cursor)
-                query["after"] = next_cursor
-            return models
-        finally:
-            if sdk is not None:
-                await sdk.close()
-            else:
-                await http_client.aclose()
 
     # ------------------------------------------------------------------
     # 公开接口
@@ -998,7 +943,7 @@ class OpenAIChatClient:
                 raise TypeError("OpenAIChatClient 期望 model_set 为单个模型配置 dict")
 
             api_key, base_url, timeout, trust_env, force_ipv4, extra_params, extra_headers, extra_query, explicit_body = (
-                self._extract_model_params(model_set)
+                extract_model_params(model_set)
             )
             # force_sync_http 已废弃，移除后不传给 API
             extra_params.pop("force_sync_http", None)
@@ -1385,7 +1330,7 @@ class OpenAIChatClient:
                 raise ValueError("inputs 不能为空")
 
             api_key, base_url, timeout, trust_env, force_ipv4, extra_params, extra_headers, extra_query, explicit_body = (
-                self._extract_model_params(model_set)
+                extract_model_params(model_set)
             )
             client = self._get_client(
                 api_key=api_key,
@@ -1492,7 +1437,7 @@ class OpenAIChatClient:
                 raise ValueError("documents 不能为空")
 
             api_key, base_url, timeout, trust_env, force_ipv4, extra_params, extra_headers, extra_query, explicit_body = (
-                self._extract_model_params(model_set)
+                extract_model_params(model_set)
             )
             limited_top_n = self._normalize_rerank_top_n(top_n)
 
@@ -1731,7 +1676,7 @@ class OpenAIChatClient:
             raise TypeError("OpenAIChatClient 期望 model_set 为单个模型配置 dict")
 
         api_key, base_url, timeout, trust_env, force_ipv4, _, extra_headers, extra_query, explicit_body = (
-            self._extract_model_params(model_set)
+            extract_model_params(model_set)
         )
         client = self._get_client(
             api_key=api_key,

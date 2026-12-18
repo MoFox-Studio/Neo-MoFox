@@ -168,8 +168,8 @@ async def test_legacy_anonymous_probe_when_key_rotation_fails(monkeypatch: pytes
     assert requests[0].method == "GET"
     assert requests[0].url.path == "/v1/models"
     assert "authorization" not in requests[0].headers
-    assert results[0].status == "available"
-    assert "403" in results[0].detail
+    assert results[0].status == "unverified" and results[0].groups == 0
+    assert "HTTP 403" in results[0].detail
 
 
 async def test_nonanonymous_probe_rejects_key_failure_without_network(monkeypatch: pytest.MonkeyPatch) -> None:

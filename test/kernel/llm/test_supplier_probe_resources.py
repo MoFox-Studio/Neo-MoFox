@@ -384,3 +384,69 @@ def test_same_probe_across_sequential_event_loops(monkeypatch: pytest.MonkeyPatc
     assert len(transports) == 2
     assert transports[0].loop is not transports[1].loop
     assert all(transport.loop.is_closed() for transport in transports)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 201, 204, 400, 404, 429, 500, 503])
+async def test_gemini_probe_direct_get_reports_http_status_without_json_parsing(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    """Gemini 测活直接 GET models，只按 2xx 判断并展示真实 HTTP 状态。"""
+    requests: list[httpx.Request] = []
+    closed: list[bool] = []
+
+    class ProbeTransport(httpx.AsyncBaseTransport):
+        """记录独占探测请求，并返回不可解析的离线响应。"""
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            """校验路径、分页大小和 API key 后返回固定状态。"""
+            requests.append(request)
+            assert request.method == "GET"
+            assert str(request.url) == "https://resources.invalid/v1beta/models?pageSize=1"
+            assert request.headers["x-goog-api-key"] == "offline-key"
+            return httpx.Response(status, content=b"not-json")
+
+        async def aclose(self) -> None:
+            """记录独占 HTTP 已关闭。"""
+            closed.append(True)
+
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: ProbeTransport())
+    result = (await gemini_client.GeminiProviderProbe().check([_entry()], 2.0))[0]
+    expected_status = "available" if 200 <= status < 300 else "unverified"
+    assert result.status == expected_status
+    assert result.groups == (1 if 200 <= status < 300 else 0)
+    assert result.covered_models == 1
+    assert f"HTTP {status}" in result.detail
+    assert len(requests) == 1 and closed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attribute", ["status_code", "code"])
+async def test_gemini_probe_normalizes_http_failure_attributes_and_keeps_group_zero(
+    monkeypatch: pytest.MonkeyPatch, attribute: str,
+) -> None:
+    """状态码来自 status_code 或 code 时均安全归为未验证并保留定位。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    error: Exception = LLMAPIError("private-api-response", status_code=418)
+    if attribute == "code":
+        error = RuntimeError("private-sdk-response")
+        error.code = 418  # type: ignore[attr-defined]
+
+    async def fail_probe(
+        probe: gemini_client.GeminiProviderProbe,
+        snapshot: Any,
+        timeout: float,
+    ) -> None:
+        """注入带兼容状态字段的普通探测失败。"""
+        raise error
+
+    monkeypatch.setattr(gemini_client.GeminiProviderProbe, "_probe_group_by_snapshot", fail_probe)
+    second = _entry()
+    second["model_identifier"] = "second"
+    result = (await gemini_client.GeminiProviderProbe().check(
+        [_entry(), second], 2.0,
+    ))[0]
+    assert result.status == "unverified"
+    assert result.groups == 0 and result.covered_models == 2 and result.group_index == 1
+    assert "private-" not in result.detail
+    assert "HTTP 418" in result.detail

@@ -21,6 +21,15 @@ class ProviderProbeResult:
     group_index: int | None = None
 
 
+def probe_failure(error: Exception) -> ProviderProbeResult:
+    """仅保留供应商的 HTTP 状态或异常类型，不转述请求地址、密钥或响应体。"""
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(error, "code", None)
+    reason = f"HTTP {status}" if isinstance(status, int) and 100 <= status <= 599 else type(error).__name__
+    return ProviderProbeResult("unverified", f"HTTP 预检失败（{reason}），未验证")
+
+
 class ProviderProbe(Protocol):
     """只接收合并后的技术条目，通过显式能力声明输入需求。"""
 

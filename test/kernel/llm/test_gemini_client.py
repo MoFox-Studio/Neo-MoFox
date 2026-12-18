@@ -57,3 +57,98 @@ async def test_request_nonstream_stream_and_signed_tool_roundtrip(stream: bool) 
 async def test_default_registry_is_a_real_gemini_adapter() -> None:
     """No caller-side fake registry is required to route the native protocol."""
     assert isinstance(ModelClientRegistry().gemini, GeminiChatClient)
+
+
+@pytest.mark.asyncio
+async def test_gemini_chat_list_models_delegates_to_stateless_lister(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """聊天客户端只委托无状态 lister，并把借用 transport 传给它。"""
+    from src.kernel.llm.model_client import gemini_client
+
+    calls: list[tuple[object, float, bool, object]] = []
+
+    async def fake_list(
+        lister: object,
+        snapshot: object,
+        *,
+        timeout: float,
+        first_page_only: bool = False,
+    ) -> list[object]:
+        """记录快照调用，验证委托不创建生成池状态。"""
+        calls.append((snapshot, timeout, first_page_only, lister))
+        return ["listed"]
+
+    monkeypatch.setattr(gemini_client.GeminiModelLister, "_list_models_from_snapshot", fake_list)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"models": []}))
+    client = GeminiChatClient(transport=transport)
+    result = await client.list_models(model_set=model(), timeout=1.5, first_page_only=True)
+    assert result == ["listed"]
+    assert len(calls) == 1 and calls[0][1:3] == (1.5, True)
+    assert calls[0][3]._transport is transport
+    assert not client._pools
+
+
+@pytest.mark.asyncio
+async def test_gemini_lister_preserves_borrowed_transport_and_page_sizes() -> None:
+    """无状态 lister 使用借用 transport，并区分首页与完整清单页大小。"""
+    from src.kernel.llm.model_client.gemini_client import GeminiModelLister
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """按分页游标返回离线 Gemini 清单。"""
+        requests.append(request)
+        if request.url.params.get("pageToken") is None:
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "models/one"}], "nextPageToken": "next"},
+            )
+        return httpx.Response(200, json={"models": [{"name": "models/two"}], "nextPageToken": ""})
+
+    transport = httpx.MockTransport(handler)
+    lister = GeminiModelLister(transport=transport)
+    assert [item.model_id for item in await lister.list_models(
+        model_set=model(), timeout=2.0, first_page_only=True,
+    )] == ["one"]
+    assert requests[-1].url.params["pageSize"] == "1"
+    assert [item.model_id for item in await lister.list_models(
+        model_set=model(), timeout=2.0,
+    )] == ["one", "two"]
+    assert requests[-2].url.params["pageSize"] == "100"
+    assert requests[-1].url.params["pageToken"] == "next"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second_payload",
+    [
+        [],
+        b"not-json",
+        {"models": [], "nextPageToken": 1},
+        {"models": [], "nextPageToken": "next"},
+    ],
+)
+async def test_gemini_lister_rejects_invalid_later_pages_and_tokens(
+    second_payload: object,
+) -> None:
+    """完整清单严格校验后页容器、JSON、游标类型和重复游标。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client.gemini_client import GeminiModelLister
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """首页给出游标，后页返回待校验的非法内容。"""
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, json={"models": [], "nextPageToken": "next"})
+        if isinstance(second_payload, bytes):
+            return httpx.Response(200, content=second_payload)
+        return httpx.Response(200, json=second_payload)
+
+    transport = httpx.MockTransport(handler)
+    lister = GeminiModelLister(transport=transport)
+    with pytest.raises(LLMAPIError):
+        await lister.list_models(model_set=model(), timeout=2.0)
+    assert len(requests) == 2

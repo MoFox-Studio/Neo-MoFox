@@ -1998,3 +1998,200 @@ class TestCreateRerank:
                 model_set="not-a-dict",
             )
 
+
+@pytest.mark.parametrize("responses", [False, True])
+@pytest.mark.parametrize("status", [200, 204])
+async def test_listing_first_page_accepts_success_without_json(
+    monkeypatch: pytest.MonkeyPatch, responses: bool, status: int,
+) -> None:
+    """首页探活只检查成功状态，兼容 Responses 和空响应。"""
+    from src.kernel.llm.model_client import openai_client
+    from src.kernel.llm.model_client.responses_client import OpenAIResponsesClient
+
+    transport = httpx.MockTransport(Mock(return_value=httpx.Response(status, text="ready")))
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    client = OpenAIResponsesClient() if responses else openai_client.OpenAIChatClient()
+    assert await client.list_models(
+        model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+        timeout=1.0, first_page_only=True,
+    ) == []
+
+
+@pytest.mark.parametrize("status", [201, 204, 401, 429, 503])
+async def test_openai_lister_probe_preserves_http_status(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    """无状态 Lister 的探活返回真实 HTTP 状态且不解析正文。"""
+    from src.kernel.llm.model_client import openai_client
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """记录离线请求并返回无需解析的文本。"""
+        requests.append(request)
+        return httpx.Response(status, text="ready")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    assert await openai_client.OpenAIModelLister().probe_models(
+        model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+        timeout=1.0,
+    ) == status
+    assert len(requests) == 1
+    assert requests[0].url.path == "/v1/models"
+
+
+@pytest.mark.parametrize("data", [None, {}, "invalid", 42])
+async def test_openai_listing_rejects_non_list_data(
+    monkeypatch: pytest.MonkeyPatch, data: Any,
+) -> None:
+    """完整清单拒绝所有非列表 data，避免误当作空结果。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client import openai_client
+
+    transport = httpx.MockTransport(Mock(return_value=httpx.Response(200, json={"data": data})))
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    with pytest.raises(LLMAPIError, match="invalid response"):
+        await openai_client.OpenAIChatClient().list_models(
+            model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+            timeout=1.0,
+        )
+
+
+async def test_shared_http_probe_allows_anonymous_and_clips_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """匿名探活剥离认证头，保留查询配置并采用模型超时。"""
+    from src.kernel.llm.model_client import shared
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """检查匿名请求没有带入历史凭据。"""
+        requests.append(request)
+        assert "authorization" not in request.headers
+        assert request.headers["x-route"] == "offline"
+        assert request.url.params["scope"] == "test"
+        assert 0 < request.extensions["timeout"]["read"] <= 0.25
+        return httpx.Response(401, text="not-json")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(shared, "build_httpx_transport", Mock(return_value=transport))
+    assert await shared.probe_models_http({
+        "api_key": "", "base_url": "https://offline.invalid/v1", "timeout": 0.25,
+        "extra_params": {"trust_env": False, "headers": {
+            "aUtHoRiZaTiOn": "Bearer stale", "x-route": "offline",
+        }, "query": {"scope": "test"}},
+    }, 2.0) == 401
+    assert len(requests) == 1
+
+
+async def test_shared_models_http_external_client_stays_open() -> None:
+    """借用外部客户端时只关闭响应，并移除其默认认证头。"""
+    from src.kernel.llm.model_client import shared
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回匿名端点的空响应。"""
+        assert "authorization" not in request.headers
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer stale"},
+    ) as client:
+        status, payload, error = await shared.request_models_http(
+            "https://offline.invalid", "", 1.0, False, False,
+            client=client, allow_empty_api_key=True, parse_json=False,
+        )
+        assert (status, payload, error) == (204, None, None)
+        assert not client.is_closed
+
+
+@pytest.mark.parametrize("timeout", [True, False, 0, -1, float("nan"), float("inf"), "1"])
+async def test_shared_http_probe_rejects_invalid_model_timeout(timeout: Any) -> None:
+    """模型配置中的超时同样拒绝布尔、非数值和非有限值。"""
+    from src.kernel.llm.model_client import shared
+
+    with pytest.raises(ValueError, match="timeout"):
+        await shared.probe_models_http({
+            "base_url": "https://offline.invalid", "timeout": timeout,
+        }, 1.0)
+
+
+@pytest.mark.parametrize("created,expected", [
+    (True, None), (False, None), (1704067200, 1704067200),
+    (1704067200.5, None), ("2024-01-01T08:00:00+08:00", 1704067200),
+    ("2024-01-01T00:00:00Z", 1704067200), ("2024-01-01T00:00:00", 1704067200),
+    ("invalid", None),
+])
+def test_shared_model_info_normalizes_timestamp(created: Any, expected: int | None) -> None:
+    """条目构造统一过滤布尔时间并按 UTC 解释带时区和无时区时间。"""
+    from src.kernel.llm.model_client.shared import build_provider_model_info
+
+    info = build_provider_model_info({"id": "model", "created_at": created}, created_field="created_at")
+    assert info is not None and info.created_at == expected
+    assert build_provider_model_info({"created_at": created}) is None
+
+
+async def test_shared_listing_budget_uses_absolute_clipped_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """分页预算只创建一个截止时间，剩余时间随时钟推进递减并设下限。"""
+    from src.kernel.llm.model_client import shared
+
+    clock = Mock()
+    clock.time.side_effect = [100.0, 100.5, 103.0]
+    monkeypatch.setattr(shared.asyncio, "get_running_loop", Mock(return_value=clock))
+    budget = shared.ListingBudget(5.0, 2.0)
+    assert budget.deadline == 102.0 and budget.timeout == 2.0
+    assert budget.remaining() == 1.5
+    assert budget.remaining() == 0.001
+
+
+@pytest.mark.parametrize("cursor", [None, "", " ", 7, True, "seen"])
+def test_shared_cursor_rejects_invalid_and_repeated_values(cursor: Any) -> None:
+    """两端共享游标校验，非法或重复值不会污染已见集合。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client.shared import advance_pagination_cursor
+
+    seen = {"seen"}
+    with pytest.raises(LLMAPIError, match="invalid pagination cursor"):
+        advance_pagination_cursor(cursor, seen)
+    assert seen == {"seen"}
+    assert advance_pagination_cursor("next", seen) == "next"
+    assert seen == {"seen", "next"}
+
+
+async def test_openai_owned_http_client_closes_when_sdk_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SDK 清理抛错时仍由外层生命周期回收独占 HTTP 资源。"""
+    from src.kernel.llm.model_client import openai_client
+
+    clients: list[httpx.AsyncClient] = []
+
+    class BrokenCloseSDK:
+        """请求成功但关闭失败的离线 SDK 替身。"""
+
+        def __init__(self, *, http_client: httpx.AsyncClient, **kwargs: Any) -> None:
+            """保存独占客户端供测试确认关闭状态。"""
+            clients.append(http_client)
+
+        async def get(self, path: str, *, cast_to: Any, options: dict[str, Any]) -> httpx.Response:
+            """验证首页使用原始 HTTP 响应。"""
+            assert path == "/models" and cast_to is httpx.Response
+            return httpx.Response(204)
+
+        async def close(self) -> None:
+            """模拟 SDK 清理失败。"""
+            raise RuntimeError("offline SDK close failure")
+
+    transport = httpx.MockTransport(Mock(return_value=httpx.Response(204)))
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    monkeypatch.setattr(openai_client, "AsyncOpenAI", BrokenCloseSDK)
+    with pytest.raises(RuntimeError, match="offline SDK close failure"):
+        await openai_client.OpenAIModelLister().probe_models(
+            model_set={"api_key": "offline-key", "base_url": "https://offline.invalid"},
+            timeout=1.0,
+        )
+    assert len(clients) == 1 and clients[0].is_closed
+

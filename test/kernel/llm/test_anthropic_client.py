@@ -537,3 +537,95 @@ async def test_create_stream_roundtrips_redacted_thinking(monkeypatch: pytest.Mo
     stop_events = [e for e in collected if e.stop_reason is not None]
     assert len(stop_events) == 1
     assert stop_events[0].stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize("status", [200, 204, 401, 429, 503])
+async def test_anthropic_lister_probe_preserves_status_and_authentication(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    """官方端点探活返回真实状态并过滤大小写冲突认证头。"""
+    import httpx
+    from src.kernel.llm.model_client import anthropic_client
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """检查官方认证和版本头始终来自当前配置。"""
+        requests.append(request)
+        assert request.headers["x-api-key"] == "offline-key"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert "authorization" not in request.headers
+        assert request.url.params["route"] == "offline"
+        return httpx.Response(status, text="not-json")
+
+    transport = httpx.MockTransport(handler)
+
+    def build_transport(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
+        """用离线传输替代真实网络。"""
+        return transport
+
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", build_transport)
+    model_set = {
+        "api_key": "offline-key", "base_url": "https://api.anthropic.com/v1",
+        "extra_params": {"trust_env": False, "headers": {
+            "Authorization": "stale", "X-API-KEY": "stale", "Anthropic-Version": "stale",
+        }, "query": {"route": "offline"}},
+    }
+    assert await anthropic_client.AnthropicModelLister().probe_models(
+        model_set=model_set, timeout=1.0,
+    ) == status
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("status", [200, 204])
+async def test_anthropic_first_page_accepts_success_without_json(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    """Anthropic 首页成功响应允许文本或空正文。"""
+    import httpx
+    from src.kernel.llm.model_client import anthropic_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回不可解析的成功正文。"""
+        assert request.headers["Authorization"] == "Bearer offline-key"
+        assert "x-api-key" not in request.headers
+        return httpx.Response(status, text="ready")
+
+    transport = httpx.MockTransport(handler)
+
+    def build_transport(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
+        """注入离线传输。"""
+        return transport
+
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", build_transport)
+    assert await AnthropicChatClient().list_models(
+        model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+        timeout=1.0, first_page_only=True,
+    ) == []
+
+
+@pytest.mark.parametrize("payload", [None, [], {}, {"data": {}}, {"data": None}])
+async def test_anthropic_listing_requires_object_with_list_data(
+    monkeypatch: pytest.MonkeyPatch, payload: Any,
+) -> None:
+    """完整清单严格要求对象及 data 列表。"""
+    import httpx
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client import anthropic_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回结构非法的 JSON。"""
+        return httpx.Response(200, json=payload)
+
+    transport = httpx.MockTransport(handler)
+
+    def build_transport(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
+        """注入离线传输。"""
+        return transport
+
+    monkeypatch.setattr(anthropic_client, "build_httpx_transport", build_transport)
+    with pytest.raises(LLMAPIError, match="invalid response|invalid JSON"):
+        await AnthropicChatClient().list_models(
+            model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+            timeout=1.0,
+        )

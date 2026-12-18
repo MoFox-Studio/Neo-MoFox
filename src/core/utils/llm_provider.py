@@ -14,6 +14,11 @@ from src.kernel.llm.model_client.registry import get_model_lister
 from src.kernel.llm.model_client.provider_probe import ProviderProbeResult, get_provider_probe
 
 
+def _build_provider_entry(provider: APIProviderSection, *, key: str, trust_env: bool) -> dict[str, Any]:
+    """沿用调用方已经选定的密钥，构造一次默认传输条目。"""
+    return provider.build_transport_entry(key=key, extra_params={"trust_env": trust_env})
+
+
 async def list_provider_models(
     model_config: ModelConfig, provider_name: str, *, timeout: float, trust_env: bool,
 ) -> list[ProviderModelInfo]:
@@ -32,8 +37,8 @@ async def list_provider_models(
     lister = get_model_lister(provider.client_type)
     if lister is None:
         raise LLMProviderUnavailableError("当前供应商不支持模型列表能力")
-    entry = provider.build_transport_entry(key=provider.get_api_key(), extra_params={"trust_env": trust_env})
-    return await lister.list_models(model_set=entry, timeout=timeout)
+    entry = _build_provider_entry(provider, key=provider.get_api_key(), trust_env=trust_env)
+    return await lister.list_models(model_set=entry, timeout=timeout, first_page_only=False)
 
 
 async def preflight_provider(
@@ -86,7 +91,7 @@ async def preflight_provider(
                     raise
                 # 仅能力明确声明的历史匿名探测可在密钥读取失败后继续。
                 key = ""
-            entries.append(provider.build_transport_entry(key=key, extra_params={"trust_env": trust_env}))
+            entries.append(_build_provider_entry(provider, key=key, trust_env=trust_env))
         results.extend(await probe.check(entries, timeout, provider_only=provider_only))
     except Exception as error:
         results.append(ProviderProbeResult(

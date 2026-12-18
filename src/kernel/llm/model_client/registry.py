@@ -3,11 +3,13 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Literal, cast
 
 from ..exceptions import LLMConfigurationError, LLMProviderUnavailableError
 from ..types import ModelEntry
-from .anthropic_client import AnthropicChatClient
+from .anthropic_client import AnthropicChatClient, AnthropicModelLister
 from .base import (
     ASRModelClient,
     ChatModelClient,
@@ -16,25 +18,29 @@ from .base import (
     ProviderModelInfo,
     RerankModelClient,
 )
-from .gemini_client import get_default_gemini_client
-from .openai_client import OpenAIChatClient
+from .gemini_client import GeminiModelLister, get_default_gemini_client
+from .openai_client import OpenAIChatClient, OpenAIModelLister
 from .responses_client import OpenAIResponsesClient
 
-# 只识别已声明的类型；每个别名映射到对应的注册表字段。
-_CLIENT_TYPES = {
-    "openai": "openai",
-    "anthropic": "anthropic",
-    "openai_response": "responses",
-    "responses": "responses",
-    "openai.responses": "responses",
-    "gemini": "gemini",
-    "aiohttp_gemini": "gemini",
-    "gemini_v2": "gemini",
-    "google": "gemini",
-    "bedrock": "bedrock",
-    "amazon_bedrock": "bedrock",
-    "bedrock_converse": "bedrock",
+
+@dataclass(frozen=True, slots=True)
+class _ClientSpec:
+    """统一声明聊天工厂、独立清单能力、探活策略及别名。"""
+
+    chat_factory: Callable[[], ChatModelClient] | None
+    lister_factory: type[ModelLister] | None
+    probe: Literal["models", "grouped", "http"]
+    aliases: tuple[str, ...] = ()
+
+
+_CLIENT_SPECS = {
+    "openai": _ClientSpec(OpenAIChatClient, OpenAIModelLister, "models"),
+    "responses": _ClientSpec(OpenAIResponsesClient, OpenAIModelLister, "models", ("openai_response", "openai.responses")),
+    "anthropic": _ClientSpec(AnthropicChatClient, AnthropicModelLister, "models"),
+    "gemini": _ClientSpec(get_default_gemini_client, GeminiModelLister, "grouped", ("aiohttp_gemini", "gemini_v2", "google")),
+    "bedrock": _ClientSpec(None, None, "http", ("amazon_bedrock", "bedrock_converse")),
 }
+_CLIENT_TYPES = {alias: name for name, spec in _CLIENT_SPECS.items() for alias in (name, *spec.aliases)}
 
 
 def _normalize_client_type(client_type: object) -> str:
@@ -82,16 +88,8 @@ def get_model_lister(client_type: object) -> ModelLister | None:
     Raises:
         LLMProviderUnavailableError: 类型未知、无效或需要独立认证适配器。
     """
-    resolved_type = resolve_client_type(client_type)
-    if resolved_type == "openai":
-        return OpenAIChatClient()
-    if resolved_type == "responses":
-        return OpenAIResponsesClient()
-    if resolved_type == "anthropic":
-        return AnthropicChatClient()
-    if resolved_type == "gemini":
-        return get_default_gemini_client()
-    return None
+    factory = _CLIENT_SPECS[resolve_client_type(client_type)].lister_factory
+    return factory() if factory is not None else None
 
 
 @dataclass(slots=True)
@@ -106,17 +104,26 @@ class ModelClientRegistry:
     responses: ChatModelClient | None = None
     gemini: ChatModelClient | None = None
     bedrock: ChatModelClient | None = None
+    _default_clients: dict[str, object] = field(init=False, default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """保留显式注入的客户端，并补齐默认适配器；不在此处创建网络连接。"""
-        if self.gemini is None:
-            self.gemini = get_default_gemini_client()
-        if self.openai is None:
-            self.openai = OpenAIChatClient()
-        if self.anthropic is None:
-            self.anthropic = AnthropicChatClient()
-        if self.responses is None:
-            self.responses = OpenAIResponsesClient()
+        for name, spec in _CLIENT_SPECS.items():
+            if getattr(self, name) is None and spec.chat_factory is not None:
+                client = spec.chat_factory()
+                setattr(self, name, client)
+                self._default_clients[name] = client
+
+    def get_model_lister(self, client_type: object) -> ModelLister | None:
+        """默认实例使用独立清单；外部实例仅使用自身明确提供的能力。"""
+        name = resolve_client_type(client_type)
+        factory = _CLIENT_SPECS[name].lister_factory
+        client = getattr(self, name)
+        if factory is None or client is None:
+            return None
+        if client is self._default_clients.get(name):
+            return factory()
+        return cast(ModelLister, client) if callable(getattr(client, "list_models", None)) else None
 
     def get_model_lister_for_model(self, model: ModelEntry) -> ModelLister | None:
         """根据模型配置取得已注入的可选模型列表能力。
@@ -130,12 +137,7 @@ class ModelClientRegistry:
         Raises:
             LLMProviderUnavailableError: 类型未知、无效或对应能力未注册。
         """
-        resolved_type = resolve_client_type(model.get("client_type"))
-        if resolved_type not in {"openai", "responses", "anthropic", "gemini"}:
-            return None
-        client = self.get_client_for_model(model)
-        lister = getattr(client, "list_models", None)
-        return client if callable(lister) else None  # type: ignore[return-value]
+        return self.get_model_lister(model.get("client_type"))
 
     async def list_models_for_model(
         self, model: ModelEntry, *, timeout: float = 10.0

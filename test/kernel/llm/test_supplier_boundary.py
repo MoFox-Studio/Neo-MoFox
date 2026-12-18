@@ -147,7 +147,8 @@ async def test_sdk_probe_groups_closes_and_sanitizes(monkeypatch: pytest.MonkeyP
     assert len(transports) == 2 and all(item.closed for item in transports)
     assert all(item.closed for item in bodies)
     assert sorted(item.covered_models for item in results) == [0, 1, 2]
-    assert any("跳过不支持 models.list" in item.detail for item in results)
+    rejected, = [item for item in results if "HTTP 404" in item.detail]
+    assert rejected.status == "unverified" and rejected.groups == 0
     assert any(item.status == "available" for item in results)
     detail = " ".join(item.detail for item in results)
     assert all(secret not in detail for secret in ("test-key", "private-provider", "probe.invalid", "secret-sdk-text"))
@@ -304,8 +305,8 @@ async def test_probe_cancellation_closes_without_visiting_next_group(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_legacy_models_http_status_is_not_request_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """旧协议保留 Bearer GET 和 4xx 状态报告，不调用 raise_for_status。"""
+async def test_gateway_probe_reports_http_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """中转保留 Bearer GET，4xx 表示未验证。"""
     from src.kernel.llm.model_client import anthropic_client, provider_probe
     requests: list[httpx.Request] = []
 
@@ -322,7 +323,7 @@ async def test_legacy_models_http_status_is_not_request_failure(monkeypatch: pyt
         lambda *, force_ipv4: httpx.MockTransport(handler),
     )
     result = (await provider_probe.get_provider_probe("anthropic").check([entry()], 1))[0]
-    assert result.status == "available" and "HTTP 403" in result.detail
+    assert result.status == "unverified" and result.groups == 0 and "HTTP 403" in result.detail
     assert "private-upstream-body" not in result.detail and len(requests) == 1
 
 
@@ -402,7 +403,7 @@ async def test_probe_ignores_generation_shape_but_generation_rejects_before_post
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """仅允许真实 SDK models.list，不允许错误生成参数触发 POST。"""
+        """仅允许非生成 GET /models，不允许错误生成参数触发 POST。"""
         requests.append(request)
         assert request.method == "GET" and request.url.path.endswith("/models")
         return httpx.Response(200, json={"models": []})

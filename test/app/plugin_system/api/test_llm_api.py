@@ -79,18 +79,20 @@ async def test_list_provider_models_rejects_unknown_or_unsupported_before_http(
         await llm_api.list_provider_models(name)
 
 
+@pytest.mark.parametrize("status", [401, 403, 404, 500, 501, 503, 200])
 async def test_list_provider_models_propagates_http_failure(
-    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch, status: int,
 ) -> None:
-    """公开清单不会把 403 误当测活成功或伪装成空目录。"""
+    """插件清单原样传播拒绝和缺少 data 容器的协议错误。"""
     def respond(request: httpx.Request) -> httpx.Response:
-        """模拟供应商拒绝读取模型目录。"""
-        return httpx.Response(403, text="private-response-body")
+        """模拟供应商拒绝读取目录或返回缺少清单的成功响应。"""
+        return httpx.Response(200, json={}) if status == 200 else httpx.Response(status, text="private-response-body")
 
     monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
     with pytest.raises(LLMAPIError) as error:
         await llm_api.list_provider_models("local-catalog")
-    assert error.value.status_code == 403
+    if status != 200:
+        assert error.value.status_code == status
     assert "private-response-body" not in str(error.value)
 
 

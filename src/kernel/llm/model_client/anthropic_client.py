@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import threading
-from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 import httpx
-from datetime import datetime, timezone
 from typing import Any, AsyncIterator, cast
 
 from src.kernel.llm.payload.tooling import LLMUsable
@@ -32,8 +29,15 @@ from ..token_counter import count_payload_tokens
 from .base import ProviderModelInfo, StreamEvent
 from ..request_trace import provider_attempt, start_provider
 from .shared import (
+    ListingBudget,
+    advance_pagination_cursor,
     build_httpx_timeout,
+    build_provider_model_info,
+    ephemeral_httpx_client,
+    extract_model_params,
     extract_model_transport_params,
+    request_models_http,
+    validate_list_models_request,
     inject_reason_parameter,
     log_provider_request_body,
     normalize_schema_for_grammar,
@@ -360,6 +364,83 @@ def _parse_anthropic_message(message: object) -> tuple[str, list[dict[str, Any]]
     return "".join(text_parts), tool_calls, reasoning_content
 
 
+class AnthropicModelLister:
+    """用独占 HTTP 客户端提供无状态 Anthropic 模型清单与探活。"""
+
+    async def probe_models(self, *, model_set: Any, timeout: float) -> int:
+        """读取首页真实 HTTP 状态，不解析正文或将非成功状态改写为异常。"""
+        status, _models = await self._request_models(model_set, timeout, probe_only=True)
+        return status
+
+    async def list_models(
+        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+    ) -> list[ProviderModelInfo]:
+        """获取完整分页，或复用探活请求验证首页的成功状态。"""
+        status, models = await self._request_models(model_set, timeout, probe_only=first_page_only)
+        self._check_status(status)
+        return models
+
+    @staticmethod
+    def _check_status(status: int) -> None:
+        """将完整清单和首页模式的非成功状态转换为统一 API 错误。"""
+        if not 200 <= status < 300:
+            raise LLMAPIError(
+                f"Anthropic model listing failed with HTTP {status}", status_code=status,
+            )
+
+    async def _request_models(
+        self, model_set: Any, timeout: float, *, probe_only: bool,
+    ) -> tuple[int, list[ProviderModelInfo]]:
+        """共用配置和预算，多页请求始终复用同一个独占客户端。"""
+        validate_list_models_request(model_set, timeout, client_label="AnthropicModelLister")
+        (
+            api_key, base_url, model_timeout, trust_env, force_ipv4, _params,
+            extra_headers, extra_query, _body,
+        ) = extract_model_transport_params(model_set)
+        budget = ListingBudget(timeout, model_timeout)
+        endpoint = base_url or "https://api.anthropic.com/v1"
+        official = urlsplit(endpoint).hostname == "api.anthropic.com"
+        headers = {
+            key: value for key, value in extra_headers.items()
+            if key.casefold() not in {"authorization", "x-api-key", "anthropic-version"}
+        }
+        if official:
+            headers["anthropic-version"] = "2023-06-01"
+        models: list[ProviderModelInfo] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        async with ephemeral_httpx_client(
+            timeout=budget.remaining(), trust_env=trust_env, force_ipv4=force_ipv4,
+            transport=build_httpx_transport(force_ipv4=force_ipv4),
+        ) as http_client:
+            while True:
+                query = dict(extra_query)
+                if cursor is not None:
+                    query["after_id"] = cursor
+                async with asyncio.timeout_at(budget.deadline):
+                    status, payload, json_error = await request_models_http(
+                        endpoint, api_key, budget.remaining(), trust_env, force_ipv4,
+                        headers, query=query, client=http_client, parse_json=not probe_only,
+                        api_key_header="x-api-key" if official else "Authorization",
+                    )
+                if probe_only:
+                    return status, []
+                self._check_status(status)
+                if json_error is not None:
+                    raise LLMAPIError("Anthropic model listing returned invalid JSON") from json_error
+                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                    raise LLMAPIError("Anthropic model listing returned an invalid response")
+                for item in payload["data"]:
+                    info = build_provider_model_info(item, created_field="created_at")
+                    if info is not None:
+                        models.append(info)
+                if not payload.get("has_more"):
+                    return status, models
+                cursor = advance_pagination_cursor(
+                    payload.get("last_id") or payload.get("after_id"), seen_cursors,
+                )
+
+
 class AnthropicChatClient:
     """Anthropic 聊天客户端。"""
 
@@ -377,51 +458,6 @@ class AnthropicChatClient:
             return id(loop)
         except RuntimeError:
             return 0
-
-    def _extract_model_params(
-        self, model_set: Mapping[str, object]
-    ) -> tuple[
-        str,
-        str | None,
-        float | None,
-        bool,
-        bool,
-        dict[str, object],
-        dict[str, str],
-        dict[str, object],
-        dict[str, object],
-    ]:
-        """从 model_set 提取传输层参数，含 headers/query/body 三个特殊键。"""
-        try:
-            (
-                api_key,
-                base_url,
-                timeout,
-                trust_env,
-                force_ipv4,
-                extra_params,
-                extra_headers,
-                extra_query,
-                extra_body,
-            ) = extract_model_transport_params(model_set)
-        except ValueError as exc:
-            message = str(exc)
-            if message == "model.api_key cannot be empty":
-                raise ValueError("model.api_key 不能为空") from exc
-            if message == "model.extra_params must be a dict":
-                raise ValueError("model.extra_params 必须是 dict") from exc
-            raise
-        return (
-            api_key,
-            base_url,
-            timeout,
-            trust_env,
-            force_ipv4,
-            dict(extra_params),
-            dict(extra_headers),
-            dict(extra_query),
-            dict(extra_body),
-        )
 
     def _get_client(
         self,
@@ -502,114 +538,9 @@ class AnthropicChatClient:
             LLMAPIError: 远端返回非成功状态或非法分页响应。
             TimeoutError: 全部页面共用的查询预算耗尽。
         """
-        if not isinstance(model_set, dict):
-            raise TypeError("AnthropicChatClient 期望 model_set 为单个模型配置 dict")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            raise ValueError("model listing timeout must be a positive finite number")
-        if not math.isfinite(float(timeout)) or float(timeout) <= 0:
-            raise ValueError("model listing timeout must be a positive finite number")
-
-        (
-            api_key,
-            base_url,
-            model_timeout,
-            trust_env,
-            force_ipv4,
-            _extra_params,
-            extra_headers,
-            extra_query,
-            _extra_body,
-        ) = self._extract_model_params(model_set)
-        if model_timeout is not None and (
-            not math.isfinite(model_timeout) or model_timeout <= 0
-        ):
-            raise ValueError("model timeout must be a positive finite number")
-        effective_timeout = min(float(timeout), model_timeout) if model_timeout is not None else float(timeout)
-        endpoint = base_url or "https://api.anthropic.com/v1"
-        is_official_api = urlsplit(endpoint).hostname == "api.anthropic.com"
-        headers = {
-            key: value
-            for key, value in extra_headers.items()
-            if key.casefold() not in {"authorization", "x-api-key", "anthropic-version"}
-        }
-        if is_official_api:
-            headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
-        elif api_key:
-            # OpenAI-compatible custom gateways historically use Bearer authentication.
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        models: list[ProviderModelInfo] = []
-        cursor: str | None = None
-        seen_cursors: set[str] = set()
-        deadline = asyncio.get_running_loop().time() + effective_timeout
-        client_kwargs: dict[str, Any] = {
-            "timeout": build_httpx_timeout(effective_timeout),
-            "trust_env": trust_env,
-            "follow_redirects": False,
-        }
-        transport = build_httpx_transport(force_ipv4=force_ipv4)
-        if transport is not None:
-            client_kwargs["transport"] = transport
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            while True:
-                query = dict(extra_query)
-                if cursor is not None:
-                    query["after_id"] = cursor
-                remaining = max(0.001, deadline - asyncio.get_running_loop().time())
-                async with asyncio.timeout_at(deadline):
-                    response = await client.get(
-                        endpoint.rstrip("/") + "/models",
-                        headers=headers,
-                        params=query,
-                        timeout=build_httpx_timeout(remaining),
-                    )
-                if response.status_code < 200 or response.status_code >= 300:
-                    raise LLMAPIError(
-                        f"Anthropic model listing failed with HTTP {response.status_code}",
-                        status_code=response.status_code,
-                    )
-                try:
-                    payload = response.json()
-                except ValueError as error:
-                    raise LLMAPIError("Anthropic model listing returned invalid JSON") from error
-                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-                    raise LLMAPIError("Anthropic model listing returned an invalid response")
-                if first_page_only:
-                    break
-                for item in payload["data"]:
-                    if not isinstance(item, dict) or not item.get("id"):
-                        continue
-                    created_raw = item.get("created_at")
-                    created_at: int | None = None
-                    if isinstance(created_raw, int) and not isinstance(created_raw, bool):
-                        created_at = created_raw
-                    elif isinstance(created_raw, str):
-                        try:
-                            parsed = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                            if parsed.tzinfo is None:
-                                parsed = parsed.replace(tzinfo=timezone.utc)
-                            created_at = int(parsed.timestamp())
-                        except ValueError:
-                            created_at = None
-                    models.append(
-                        ProviderModelInfo(
-                            model_id=str(item["id"]),
-                            display_name=(
-                                str(item["display_name"])
-                                if item.get("display_name") is not None
-                                else None
-                            ),
-                            created_at=created_at,
-                        )
-                    )
-                if not payload.get("has_more"):
-                    break
-                next_cursor = payload.get("last_id") or payload.get("after_id")
-                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                    raise LLMAPIError("Anthropic model listing returned an invalid pagination cursor")
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
-        return models
+        return await AnthropicModelLister().list_models(
+            model_set=model_set, timeout=timeout, first_page_only=first_page_only,
+        )
 
     async def create(
         self,
@@ -634,7 +565,7 @@ class AnthropicChatClient:
             if not isinstance(model_set, dict):
                 raise TypeError("AnthropicChatClient 期望 model_set 为单个模型配置 dict")
 
-            api_key, base_url, timeout, trust_env, force_ipv4, extra_params, extra_headers, extra_query, explicit_body = self._extract_model_params(model_set)
+            api_key, base_url, timeout, trust_env, force_ipv4, extra_params, extra_headers, extra_query, explicit_body = extract_model_params(model_set)
             tool_format = str(extra_params.pop("tool_format", "anthropic"))
             # 提取 Anthropic 原生 thinking 参数，由 SDK 负责校验和序列化
             thinking = extra_params.pop("thinking", None)

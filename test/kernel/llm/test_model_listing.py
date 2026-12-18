@@ -77,6 +77,7 @@ async def test_provider_model_info_is_frozen_and_protocol_is_runtime_shape() -> 
             return [info]
 
     lister: ModelLister = FakeLister()
+    assert isinstance(lister, ModelLister)
     assert await lister.list_models(model_set=_entry("openai"), timeout=1.0) == [info]
 
 
@@ -160,7 +161,7 @@ async def test_listing_timeout_covers_all_pages(
 
 
 @pytest.mark.parametrize("client_type", ["openai", "responses", "anthropic"])
-@pytest.mark.parametrize("status", [200, 403])
+@pytest.mark.parametrize("status", [200, 201, 204])
 async def test_adapter_probe_counts_http_responses_and_only_checks_first_page(
     monkeypatch: pytest.MonkeyPatch, client_type: str, status: int,
 ) -> None:
@@ -381,10 +382,10 @@ async def test_gemini_list_models_uses_large_sdk_pages_and_normalizes_name(
 
 
 @pytest.mark.asyncio
-async def test_gemini_probe_requests_only_one_small_page(
+async def test_gemini_lister_returns_only_one_small_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """启动测活仍只请求一个 pageSize=1 的 Gemini 页面。"""
+    """清单首页模式仍通过 SDK 返回第一个 pageSize=1 的 Gemini 页面。"""
     def handler(request: httpx.Request) -> httpx.Response:
         """返回含下一页令牌的第一页，确保测活不会继续分页。"""
         assert request.url.params["pageSize"] == "1"
@@ -665,14 +666,39 @@ def test_lister_selection_agrees_for_default_and_injected_clients(alias: str, fi
 
 
 @pytest.mark.asyncio
+async def test_injected_subclass_uses_public_listing_contract() -> None:
+    """注入的派生类可以重写首页查询，不应被内置探活实现绕过。"""
+    calls: list[bool] = []
+
+    class CustomLister(openai_client.OpenAIModelLister):
+        """仅依赖公开清单契约的自定义能力。"""
+
+        async def list_models(
+            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        ) -> list[ProviderModelInfo]:
+            """记录调用并模拟取消，确保控制异常原样传播。"""
+            calls.append(first_page_only)
+            raise asyncio.CancelledError
+
+    probe = provider_probe.get_provider_probe("openai", registry=ModelClientRegistry(openai=CustomLister()))
+    with pytest.raises(asyncio.CancelledError):
+        await probe.check([_entry("openai")], 1)
+    assert calls == [True]
+
+
+@pytest.mark.asyncio
 async def test_registry_default_lister_dispatches_all_supported_types() -> None:
     """默认 registry 入口覆盖 OpenAI、Responses、Anthropic、Gemini 与 legacy。"""
     from src.kernel.llm.model_client.registry import get_model_lister
 
-    assert isinstance(get_model_lister("openai"), OpenAIChatClient)
-    assert isinstance(get_model_lister("responses"), OpenAIChatClient)
-    assert isinstance(get_model_lister("anthropic"), AnthropicChatClient)
-    assert isinstance(get_model_lister("gemini"), GeminiChatClient)
+    registry = ModelClientRegistry()
+    for name, expected in (
+        ("openai", openai_client.OpenAIModelLister), ("responses", openai_client.OpenAIModelLister),
+        ("anthropic", anthropic_client.AnthropicModelLister), ("gemini", gemini_client.GeminiModelLister),
+    ):
+        for selected in (get_model_lister(name), registry.get_model_lister_for_model(_entry(name))):
+            assert isinstance(selected, expected) and isinstance(selected, ModelLister)
+            assert not any(hasattr(selected, attr) for attr in ("_clients", "_pools", "_locks", "_platform_info"))
     assert get_model_lister("bedrock") is None
 
 
@@ -680,13 +706,19 @@ async def test_registry_default_lister_dispatches_all_supported_types() -> None:
 async def test_runtime_probe_maps_lister_errors_to_safe_statuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """测活把公共列表错误映射为旧状态文案，不泄露异常文本或模型条目。"""
+    """测活把公共列表错误映射为未验证，不泄露异常文本或模型条目。"""
     class StatusError(Exception):
         """携带 HTTP 状态码的离线异常。"""
 
         status_code = 429
 
+    class GoogleStatusError(Exception):
+        """通过 code 提供状态码的供应商错误。"""
+
+        code = 501
+
     errors: list[BaseException] = [
+        GoogleStatusError("private"),
         LLMAPIError("private", status_code=403),
         LLMAPIError("private"),
         StatusError("private"),
@@ -704,9 +736,11 @@ async def test_runtime_probe_maps_lister_errors_to_safe_statuses(
 
         monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: FailingLister())
         result = await provider_probe.get_provider_probe("openai").check([_entry("openai")], 1.0)
-        received_http = getattr(error, "status_code", None) is not None
-        assert result[0].status == ("available" if received_http else "unverified")
-        assert result[0].groups == (1 if received_http else 0)
+        assert result[0].status == "unverified" and result[0].groups == 0
+        if getattr(error, "status_code", None) is not None:
+            assert f"HTTP {error.status_code}" in result[0].detail
+        if isinstance(error, GoogleStatusError):
+            assert "HTTP 501" in result[0].detail
         assert "private" not in result[0].detail
 
     monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: None)
@@ -770,10 +804,10 @@ async def test_gemini_list_models_normalizes_mapping_sdk_items(
 
 
 @pytest.mark.asyncio
-async def test_gemini_probe_checks_only_first_page_via_public_lister(
+async def test_gemini_probe_checks_only_one_http_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Gemini 启动测活复用公开清单能力，但仅读取首个 page_size=1 响应。"""
+    """Gemini 启动测活仅请求一次 pageSize=1，不跟随游标。"""
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -796,3 +830,195 @@ async def test_gemini_probe_checks_only_first_page_via_public_lister(
     )
     assert result[0].status == "available"
     assert len(requests) == 1 and transport.closed
+
+
+@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic", "gemini", "bedrock"])
+@pytest.mark.parametrize(("status", "body"), [
+    (200, "plain"), (201, "{}"), (204, ""), (200, "[]"),
+    *((code, "private-body") for code in (400, 401, 403, 404, 405, 429, 500, 501, 503)),
+])
+async def test_probe_only_accepts_success_status(
+    monkeypatch: pytest.MonkeyPatch, kind: str, status: int, body: str,
+) -> None:
+    """探活只看状态；错误体不泄露，任何结果均关闭唯一的传输。"""
+    owner = {"anthropic": anthropic_client, "gemini": gemini_client, "bedrock": shared}.get(kind, openai_client)
+    transport = _TrackingTransport(lambda request: httpx.Response(status, text=body))
+    monkeypatch.setattr(owner, "build_httpx_transport", lambda *, force_ipv4: transport)
+    result, = await provider_probe.get_provider_probe(kind).check([_entry(kind)], 2.0)
+    assert len(transport.requests) == 1 and transport.closed
+    assert f"HTTP {status}" in result.detail and "private-body" not in result.detail
+    if 200 <= status < 300:
+        assert (result.status, result.groups) == ("available", 1)
+        assert f"HTTP {status}（非生成检查）" in result.detail
+    else:
+        assert (result.status, result.groups) == ("unverified", 0)
+
+
+@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic", "gemini"])
+async def test_probe_prefers_explicit_and_replaced_capabilities(kind: str) -> None:
+    """构造注入和事后替换都走公开首页接口，清空字段不恢复默认能力。"""
+    from unittest.mock import Mock
+
+    model = _entry(kind)
+    first = Mock(spec=ModelLister)
+    registry = ModelClientRegistry(**{kind: first})
+    for client in (first, Mock(spec=ModelLister)):
+        setattr(registry, kind, client)
+        probe = provider_probe.get_provider_probe(kind, registry=registry)
+        result, = await probe.check([model], 1.0)
+        client.list_models.assert_awaited_once_with(model_set=model, timeout=1.0, first_page_only=True)
+        assert result.status == "available"
+    setattr(registry, kind, None)
+    assert registry.get_model_lister_for_model(model) is None
+    with pytest.raises(LLMProviderUnavailableError):
+        provider_probe.get_provider_probe(kind, registry=registry)
+    default = ModelClientRegistry()
+    setattr(default, kind, first)
+    assert default.get_model_lister_for_model(model) is first
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic", "bedrock"])
+async def test_anonymous_probe_keeps_transport_options(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """匿名请求保留代理、IPv4、附加请求头与查询参数，并裁剪请求超时。"""
+    transport = _TrackingTransport(lambda request: httpx.Response(204))
+    original = httpx.AsyncClient
+
+    def build(*, force_ipv4: bool) -> httpx.MockTransport:
+        """确认地址族策略由原条目传入。"""
+        assert force_ipv4
+        return transport
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        """捕获环境代理策略并交给真实 HTTPX 客户端。"""
+        assert kwargs["trust_env"] is False
+        return original(**kwargs)
+
+    monkeypatch.setattr(shared, "build_httpx_transport", build)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    model = _entry(kind, api_key="", timeout=1, extra_params={
+        "trust_env": False, "force_ipv4": True, "query": {"region": "test"},
+        "headers": {"aUtHoRiZaTiOn": "private", "x-test": "yes"},
+    })
+    result, = await provider_probe.get_provider_probe(kind).check([model], 5)
+    assert result.status == "available" and transport.closed
+    request, = transport.requests
+    assert "authorization" not in request.headers and request.headers["x-test"] == "yes"
+    assert request.url.params["region"] == "test" and request.extensions["timeout"]["read"] == 1
+
+
+async def test_shared_request_resource_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    """借用客户端不接管其认证与关闭权，独占构造失败仍释放传输。"""
+    url = "https://offline.invalid/v1"
+    for address, key in (("relative/path", "key"), (url, "")):
+        with pytest.raises(ValueError):
+            await shared.request_models_http(address, key, 1, False, False)
+    transport = _TrackingTransport(lambda request: httpx.Response(204))
+    async with httpx.AsyncClient(transport=transport, headers={"Authorization": "private"}) as client:
+        assert await shared.request_models_http(
+            url, "", 1, False, False, client=client, allow_empty_api_key=True, parse_json=False,
+        ) == (204, None, None)
+        assert "authorization" not in transport.requests[0].headers
+        assert client.headers["Authorization"] == "private" and not transport.closed
+    assert transport.closed
+
+    seen: list[int] = []
+
+    async def record(response: httpx.Response) -> None:
+        """记录独占客户端调用响应钩子的结果。"""
+        seen.append(response.status_code)
+
+    owned = _TrackingTransport(lambda request: httpx.Response(201, json={}))
+    await shared.request_models_http(
+        url, "key", 1, False, False, transport=owned, event_hooks={"response": [record]},
+    )
+    assert seen == [201] and owned.closed
+
+    def fail(**kwargs: Any) -> None:
+        """模拟客户端构造过程中出现配置错误。"""
+        raise ValueError("invalid client options")
+
+    unused = _TrackingTransport(lambda request: httpx.Response(200))
+    monkeypatch.setattr(httpx, "AsyncClient", fail)
+    with pytest.raises(ValueError, match="invalid client options"):
+        await shared.request_models_http(url, "key", 1, False, False, transport=unused)
+    assert unused.closed and not unused.requests
+
+
+@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic"])
+async def test_chat_first_page_rejects_http_error(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """聊天兼容入口的首页模式仍要抛出非成功状态，并关闭独占传输。"""
+    owner = anthropic_client if kind == "anthropic" else openai_client
+    transport = _TrackingTransport(lambda request: httpx.Response(403, text="private"))
+    monkeypatch.setattr(owner, "build_httpx_transport", lambda *, force_ipv4: transport)
+    client = getattr(ModelClientRegistry(), kind)
+    with pytest.raises(LLMAPIError) as error:
+        await client.list_models(model_set=_entry(kind), timeout=1, first_page_only=True)
+    assert error.value.status_code == 403 and transport.closed and len(transport.requests) == 1
+
+
+def test_generation_transport_rejects_invalid_model_timeout() -> None:
+    """生成侧的参数解析不应将无效超时误报成密钥或请求头错误。"""
+    with pytest.raises(ValueError, match="timeout"):
+        shared.extract_model_params(_entry("openai", timeout=float("nan")))
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("cause", ["constructor", "close", "both"])
+async def test_listing_sdk_cleanup_errors(
+    monkeypatch: pytest.MonkeyPatch, first: bool, cause: str,
+) -> None:
+    """构造失败仍释放 HTTP；请求与关闭同时失败时保留原始异常。"""
+    primary = RuntimeError("sdk construction failed")
+    close_error = RuntimeError("transport close failed")
+
+    class Transport(_TrackingTransport):
+        """用可控的关闭异常验证临时传输的生命周期。"""
+
+        async def aclose(self) -> None:
+            """记录释放后模拟底层关闭失败。"""
+            await super().aclose()
+            if cause != "constructor":
+                raise close_error
+
+    def fail_constructor(**kwargs: Any) -> None:
+        """模拟传输已经建立后 SDK 初始化异常。"""
+        raise primary
+
+    transport = Transport(lambda request: httpx.Response(200, json={"models": []}))
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    if cause != "close":
+        monkeypatch.setattr(gemini_client.genai, "Client", fail_constructor)
+    with pytest.raises(RuntimeError) as caught:
+        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=2, first_page_only=first)
+    assert caught.value is (close_error if cause == "close" else primary)
+    assert transport.closed
+
+
+@pytest.mark.parametrize(("status", "body"), [(403, {}), (200, {}), (200, {"models": {}})])
+async def test_gemini_listing_requires_models_array(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any],
+) -> None:
+    """完整清单拒绝错误状态或非法容器，不得返回空清单。"""
+    transport = _TrackingTransport(lambda request: httpx.Response(status, json=body))
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    with pytest.raises(LLMAPIError):
+        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=2)
+    assert transport.closed and len(transport.requests) == 1
+
+
+async def test_invalid_sdk_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """首页 SDK 的页面容器无效时拒绝返回清单，并关闭所有自有资源。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    transport = _TrackingTransport(lambda request: httpx.Response(200))
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
+    fetch = AsyncMock(return_value=SimpleNamespace(page=None))
+    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(list=fetch), aclose=AsyncMock()), close=Mock())
+    monkeypatch.setattr(gemini_client.genai, "Client", Mock(return_value=sdk))
+    with pytest.raises(LLMAPIError):
+        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=1, first_page_only=True)
+    fetch.assert_awaited_once_with(config={"page_size": 1})
+    sdk.aio.aclose.assert_awaited_once()
+    sdk.close.assert_called_once()
+    assert transport.closed

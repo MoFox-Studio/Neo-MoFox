@@ -45,7 +45,7 @@ from .openai_client import (
     _image_to_data_url,
     _to_openai_tool,
 )
-from .shared import log_provider_request_body
+from .shared import extract_model_params, log_provider_request_body
 
 
 def _get_attr(data: Any, name: str, default: Any = None) -> Any:
@@ -565,7 +565,7 @@ class OpenAIResponsesClient(OpenAIChatClient):
                 extra_headers,
                 extra_query,
                 explicit_body,
-            ) = self._extract_model_params(model_set)
+            ) = extract_model_params(model_set)
 
             client = self._get_client(
                 api_key=api_key,
