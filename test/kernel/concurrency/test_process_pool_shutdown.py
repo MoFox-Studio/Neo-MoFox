@@ -371,6 +371,7 @@ def test_wait_false_escalates_a_pool_already_closing_with_wait_true(clock: Clock
         assert shutdown_entered.wait(1.0)
         manager.shutdown_process_pool(wait=False)
         assert worker.killed
+        assert pool in manager._closing_process_pools
     finally:
         continue_shutdown.set()
         thread.join(timeout=1.0)
@@ -380,6 +381,94 @@ def test_wait_false_escalates_a_pool_already_closing_with_wait_true(clock: Clock
     assert pool.shutdown.call_count == 1
     assert pool.shutdown.call_args.kwargs == {"wait": True, "cancel_futures": True}
     assert manager._process_pool is None
+    assert pool not in manager._closing_process_pools
+
+
+def test_concurrent_force_wait_timeout_is_reported_and_retryable(clock: Clock) -> None:
+    """非所有者等待强杀超过自身预算时报错，强杀完成后错误代可重试。"""
+    manager = concurrency.TaskManager()
+    pool = manager._process_pool
+    force_entered = Event()
+    continue_force = Event()
+    original_force = manager._force_close_process_pool
+
+    def block_force(state: Any, *, deadline: float) -> list[Exception]:
+        """暂停唯一强杀所有者，让第二个调用在有限预算内等待。"""
+        force_entered.set()
+        assert continue_force.wait(1.0)
+        return original_force(state, deadline=deadline)
+
+    manager._force_close_process_pool = block_force
+    force_errors: list[BaseException] = []
+
+    def force_close() -> None:
+        """在后台执行唯一强杀所有者。"""
+        try:
+            manager.shutdown_process_pool(wait=False)
+        except BaseException as error:
+            force_errors.append(error)
+
+    thread = Thread(target=force_close)
+    thread.start()
+    try:
+        assert force_entered.wait(1.0)
+        with pytest.raises(ExceptionGroup, match="进程池关闭失败") as caught:
+            manager.shutdown_process_pool(wait=False, timeout=0)
+        assert isinstance(caught.value.exceptions[0], TimeoutError)
+    finally:
+        continue_force.set()
+        thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    assert len(force_errors) == 1
+    assert isinstance(force_errors[0], ExceptionGroup)
+    assert any(
+        isinstance(error, TimeoutError)
+        for error in force_errors[0].exceptions
+    )
+    assert pool in manager._closing_process_pools
+    manager.shutdown_process_pool(wait=False)
+    assert pool not in manager._closing_process_pools
+
+
+def test_shutdown_error_is_not_lost_during_concurrent_force_upgrade(clock: Clock) -> None:
+    """shutdown(wait=True) 后发出的错误不因并发强杀完成而丢失或摘除代际。"""
+    manager = concurrency.TaskManager()
+    pool = manager._process_pool
+    failure = OSError("late graceful close failure")
+    shutdown_entered = Event()
+    continue_shutdown = Event()
+    def blocked_shutdown(**kwargs: Any) -> None:
+        """在另一个线程完成强杀后抛出延迟关闭错误。"""
+        shutdown_entered.set()
+        assert continue_shutdown.wait(1.0)
+        raise failure
+
+    pool.shutdown.side_effect = blocked_shutdown
+    graceful_errors: list[BaseException] = []
+
+    def graceful_close() -> None:
+        """阻塞等待式关闭，随后抛出唯一的底层异常。"""
+        try:
+            manager.shutdown_process_pool(wait=True)
+        except BaseException as error:
+            graceful_errors.append(error)
+
+    thread = Thread(target=graceful_close)
+    thread.start()
+    try:
+        assert shutdown_entered.wait(1.0)
+        manager.shutdown_process_pool(wait=False)
+        assert pool in manager._closing_process_pools
+    finally:
+        continue_shutdown.set()
+        thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    assert len(graceful_errors) == 1
+    assert isinstance(graceful_errors[0], ExceptionGroup)
+    assert graceful_errors[0].exceptions == (failure,)
+    assert pool in manager._closing_process_pools
 
 
 def test_executor_shutdown_failure_still_reaps_workers_and_reports_error(clock: Clock) -> None:
@@ -463,94 +552,6 @@ def test_pool_shutdown_aggregates_executor_worker_and_thread_failures(clock: Clo
     thread.join.assert_called_once()
     assert 0 <= thread.join.call_args.kwargs["timeout"] <= 0.1
     assert clock.now <= 0.4 + 1e-9
-
-
-def test_successfully_finished_state_is_removed_idempotently(clock: Clock) -> None:
-    """已成功完成但尚未移除的状态可被无参关闭幂等清理。"""
-    manager = concurrency.TaskManager()
-    pool = manager._process_pool
-    with manager._lock:
-        state = manager._register_closing_process_pool_locked(pool)
-        manager._process_pool = None
-        state.finished.set()
-    manager.shutdown_process_pool(wait=False)
-    pool.shutdown.assert_not_called()
-    assert manager._closing_process_pools == {}
-
-
-def test_non_owner_force_wait_timeout_is_reported(clock: Clock) -> None:
-    """非所有者等待并发强杀超时必须报告，而不是无界等待。"""
-    manager = concurrency.TaskManager()
-    pool = manager._process_pool
-    with manager._lock:
-        state = manager._register_closing_process_pool_locked(pool)
-        manager._process_pool = None
-        state.shutdown_started = True
-        state.force_started = True
-    with pytest.raises(ExceptionGroup, match="进程池关闭失败") as caught:
-        manager.shutdown_process_pool(wait=False, timeout=0)
-    assert isinstance(caught.value.exceptions[0], TimeoutError)
-
-
-def test_non_owner_graceful_wait_observes_finished_state(clock: Clock) -> None:
-    """非所有者的等待式关闭只观察已完成状态，不重复调用 executor。"""
-    manager = concurrency.TaskManager()
-    pool = manager._process_pool
-    with manager._lock:
-        state = manager._register_closing_process_pool_locked(pool)
-        manager._process_pool = None
-        state.shutdown_started = True
-        state.finished.set()
-    manager._finish_process_pool_shutdowns(
-        [(state, False, False)],
-        wait=True,
-        cancel_futures=True,
-        deadline=clock() + 1,
-    )
-    pool.shutdown.assert_not_called()
-
-
-def test_force_done_fallback_signals_when_owner_did_not(clock: Clock) -> None:
-    """强制回收所有者退出时，兜底分支仍会发出完成信号。"""
-    manager = concurrency.TaskManager()
-    pool = manager._process_pool
-    with manager._lock:
-        state = manager._register_closing_process_pool_locked(pool)
-        manager._process_pool = None
-    force_done = Mock()
-    force_done.is_set.return_value = False
-    state.force_done = force_done
-    manager._finish_process_pool_shutdowns(
-        [(state, True, True)],
-        wait=False,
-        cancel_futures=True,
-        deadline=clock() + 1,
-    )
-    assert force_done.set.call_count == 2
-
-
-def test_shutdown_owner_waits_for_concurrent_force_completion(clock: Clock) -> None:
-    """等待式所有者在强杀已领取时等待强杀完成再公布 finished。"""
-    manager = concurrency.TaskManager()
-    pool = manager._process_pool
-    with manager._lock:
-        state = manager._register_closing_process_pool_locked(pool)
-        manager._process_pool = None
-        state.force_started = True
-
-    def finish_force() -> bool:
-        """模拟并发强杀完成并解除等待。"""
-        state.force_done.set()
-        return True
-
-    state.force_done.wait = finish_force  # type: ignore[method-assign]
-    manager._finish_process_pool_shutdowns(
-        [(state, True, False)],
-        wait=True,
-        cancel_futures=True,
-        deadline=clock() + 1,
-    )
-    assert state.finished.is_set()
 
 
 @pytest.mark.parametrize("active", [False, True])

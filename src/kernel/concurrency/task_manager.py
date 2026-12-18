@@ -13,7 +13,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from multiprocessing.process import BaseProcess
-from threading import Event, Lock, RLock
+from threading import Condition, Lock, RLock
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Coroutine, ParamSpec, TypeVar
 from uuid import uuid4
@@ -30,32 +30,32 @@ R = TypeVar("R")
 
 
 @dataclass
+class _ProcessPoolShutdownAttempt:
+    """保存一代池的关闭所有权、完成条件与错误快照。"""
+
+    condition: Condition = field(default_factory=Condition)
+    shutdown_started: bool = False
+    shutdown_done: bool = False
+    force_started: bool = False
+    force_done: bool = False
+    errors: list[Exception] = field(default_factory=list)
+
+
+@dataclass
 class _ProcessPoolShutdownState:
-    """保存单代进程池的一次关闭尝试及其资源快照。
+    """保存单代进程池及其关闭资源快照。
 
     Attributes:
         executor: 本代执行器，身份不会随重配变化。
         worker_processes: shutdown 清除执行器字段前捕获的 worker。
         manager_thread: 同一时刻捕获的执行器管理线程。
-        shutdown_started: 已有唯一调用方领取 executor.shutdown 所有权。
-        shutdown_done: executor.shutdown 已返回或异常退出。
-        force_started: 已有唯一调用方领取强制回收所有权。
-        force_done: 强制回收已返回或异常退出。
-        finished: 本次已领取的关闭与强杀操作均已结束。
-        errors: 本次关闭产生的错误，失败状态保留供后续重试。
-        errors_lock: 保护并发错误汇聚的锁。
+        attempt: 当前关闭尝试；完成失败后下一调用以新尝试重试。
     """
 
     executor: ProcessPoolExecutor
     worker_processes: list[BaseProcess]
     manager_thread: Any | None
-    shutdown_started: bool = False
-    shutdown_done: Event = field(default_factory=Event)
-    force_started: bool = False
-    force_done: Event = field(default_factory=Event)
-    finished: Event = field(default_factory=Event)
-    errors: list[Exception] = field(default_factory=list)
-    errors_lock: Lock = field(default_factory=Lock)
+    attempt: _ProcessPoolShutdownAttempt = field(default_factory=_ProcessPoolShutdownAttempt)
 
 
 class TaskManager:
@@ -503,7 +503,7 @@ class TaskManager:
         timeout: float = 0.4,
         deadline: float | None = None,
     ) -> None:
-        """关闭选定的进程池代际，并让无参关闭遍历全部已知代际。
+        """关闭一个指定代或全部已登记的池代，允许非等待关闭升级强杀。
 
         Args:
             wait: 是否保持 executor 原有的等待任务完成语义。
@@ -517,14 +517,10 @@ class TaskManager:
         """
         if deadline is None:
             deadline = monotonic() + max(0.0, timeout)
-        # 只在领取状态所有权时锁住生命周期；wait=True 的长等待不能阻塞升级关闭。
         with self._process_pool_lock:
             claims = self._claim_process_pool_shutdowns(expected_pool, wait=wait)
         errors = self._finish_process_pool_shutdowns(
-            claims,
-            wait=wait,
-            cancel_futures=cancel_futures,
-            deadline=deadline,
+            claims, wait=wait, cancel_futures=cancel_futures, deadline=deadline,
         )
         if errors:
             raise ExceptionGroup("进程池关闭失败", errors)
@@ -534,69 +530,64 @@ class TaskManager:
         expected_pool: ProcessPoolExecutor | None,
         *,
         wait: bool,
-    ) -> list[tuple[_ProcessPoolShutdownState, bool, bool]]:
-        """在生命周期锁内领取一个或全部池代际的关闭所有权。
+    ) -> list[tuple[_ProcessPoolShutdownState, _ProcessPoolShutdownAttempt, bool, bool]]:
+        """用管理器锁和单代条件锁领取关闭所有权。
 
         Args:
-            expected_pool: 只领取的 executor；None 表示活动代和全部旧代。
-            wait: 是否只领取等待式关闭，不领取强制回收。
+            expected_pool: 只领取的 executor；None 表示活动代和所有关闭中旧代。
+            wait: 是否请求等待式关闭。
 
         Returns:
-            每项为关闭状态、executor.shutdown 所有者、强制回收所有者。
+            状态、尝试对象及 shutdown/强杀两个动作的唯一所有权标记。
         """
         with self._lock:
             if expected_pool is None:
-                pools: list[ProcessPoolExecutor] = []
-                if self._process_pool is not None:
-                    pools.append(self._process_pool)
-                pools.extend(
-                    pool for pool in self._closing_process_pools
-                    if pool not in pools
-                )
+                pools = ([self._process_pool] if self._process_pool is not None else [])
+                pools.extend(pool for pool in self._closing_process_pools if pool not in pools)
             else:
                 pools = [expected_pool]
 
-            claims: list[tuple[_ProcessPoolShutdownState, bool, bool]] = []
+            claims: list[
+                tuple[_ProcessPoolShutdownState, _ProcessPoolShutdownAttempt, bool, bool]
+            ] = []
             for process_pool in pools:
                 state = self._closing_process_pools.get(process_pool)
                 if state is None:
                     if self._process_pool is not process_pool:
                         continue
                     state = self._register_closing_process_pool_locked(process_pool)
-                if state.finished.is_set():
-                    # 失败状态保留并清空本次结果，成功状态只作幂等清理。
-                    with state.errors_lock:
-                        failed = bool(state.errors)
-                        if failed:
-                            state.errors.clear()
-                    state.finished.clear()
-                    state.shutdown_started = False
-                    state.shutdown_done.clear()
-                    state.force_started = False
-                    state.force_done.clear()
-                    if not failed:
-                        self._closing_process_pools.pop(process_pool, None)
-                        continue
-                if self._process_pool is process_pool:
-                    self._process_pool = None
-                shutdown_owner = not state.shutdown_started
-                if shutdown_owner:
-                    state.shutdown_started = True
-                force_owner = not wait and not state.force_started
-                if force_owner:
-                    state.force_started = True
-                claims.append((state, shutdown_owner, force_owner))
+                attempt = state.attempt
+                with attempt.condition:
+                    if (
+                        attempt.shutdown_done
+                        and (not attempt.force_started or attempt.force_done)
+                        and attempt.errors
+                    ):
+                        # 新尝试独立保存错误；旧调用方仍可读取其 attempt 快照。
+                        attempt = _ProcessPoolShutdownAttempt()
+                        state.attempt = attempt
+                    if self._process_pool is process_pool:
+                        self._process_pool = None
+                    shutdown_owner = not attempt.shutdown_started
+                    if shutdown_owner:
+                        attempt.shutdown_started = True
+                    force_owner = not wait and not attempt.force_started
+                    if force_owner:
+                        attempt.force_started = True
+                    claims.append((state, attempt, shutdown_owner, force_owner))
             return claims
 
     def _finish_process_pool_shutdowns(
         self,
-        claims: list[tuple[_ProcessPoolShutdownState, bool, bool]],
+        claims: list[
+            tuple[_ProcessPoolShutdownState, _ProcessPoolShutdownAttempt, bool, bool]
+        ],
         *,
         wait: bool,
         cancel_futures: bool,
         deadline: float,
     ) -> list[Exception]:
-        """执行已领取的关闭动作，并按代际汇聚错误。
+        """执行已领取的关闭动作，并在同一代条件锁内结算错误快照。
 
         Args:
             claims: ``_claim_process_pool_shutdowns`` 返回的所有权快照。
@@ -605,56 +596,66 @@ class TaskManager:
             deadline: 全部代际共享的绝对截止时间。
 
         Returns:
-            所有代际的关闭错误。
+            当前调用已观察到的关闭错误。
         """
         all_errors: list[Exception] = []
-        for state, shutdown_owner, force_owner in claims:
+        for state, attempt, shutdown_owner, force_owner in claims:
             if shutdown_owner:
                 try:
                     state.executor.shutdown(wait=wait, cancel_futures=cancel_futures)
                 except Exception as exc:
-                    with state.errors_lock:
-                        state.errors.append(exc)
+                    with attempt.condition:
+                        attempt.errors.append(exc)
                 finally:
-                    state.shutdown_done.set()
+                    with attempt.condition:
+                        attempt.shutdown_done = True
+                        attempt.condition.notify_all()
 
-            if not wait:
-                if force_owner:
-                    try:
-                        force_errors = self._force_close_process_pool(state, deadline=deadline)
-                        with state.errors_lock:
-                            state.errors.extend(force_errors)
-                    finally:
-                        state.force_done.set()
-                elif state.force_started and not state.force_done.wait(
-                    timeout=max(0.0, deadline - monotonic())
-                ):
-                    with state.errors_lock:
-                        state.errors.append(
+            if force_owner:
+                try:
+                    attempt_force_errors = self._force_close_process_pool(
+                        state, deadline=deadline,
+                    )
+                    with attempt.condition:
+                        attempt.errors.extend(attempt_force_errors)
+                finally:
+                    with attempt.condition:
+                        attempt.force_done = True
+                        attempt.condition.notify_all()
+            elif not wait and attempt.force_started:
+                remaining = max(0.0, deadline - monotonic())
+                with attempt.condition:
+                    if not attempt.force_done and not attempt.condition.wait_for(
+                        lambda: attempt.force_done, timeout=remaining,
+                    ):
+                        attempt.errors.append(
                             TimeoutError("进程池 worker 强制回收仍在进行")
                         )
-            elif not shutdown_owner:
-                state.finished.wait()
 
-            if force_owner and not state.force_done.is_set():
-                state.force_done.set()
-            if shutdown_owner:
-                while True:
-                    with self._lock:
-                        force_pending = state.force_started and not state.force_done.is_set()
-                        if not force_pending:
-                            state.finished.set()
-                    if not force_pending:
-                        break
-                    state.force_done.wait()
-
-            with state.errors_lock:
-                state_errors = list(state.errors)
-            all_errors.extend(state_errors)
-            if not state_errors:
-                with self._lock:
-                    if self._closing_process_pools.get(state.executor) is state:
-                        del self._closing_process_pools[state.executor]
+            with attempt.condition:
+                if wait:
+                    attempt.condition.wait_for(
+                        lambda: attempt.shutdown_done
+                        and (not attempt.force_started or attempt.force_done)
+                    )
+                elif shutdown_owner:
+                    attempt.condition.wait_for(lambda: attempt.shutdown_done)
+            # 统一锁顺序：先管理器锁再代际条件锁；等待时不占用管理器锁，
+            # 让随后到来的 wait=False 仍能领取强杀升级。
+            with self._lock, attempt.condition:
+                attempt_complete = (
+                    attempt.shutdown_done
+                    and (not attempt.force_started or attempt.force_done)
+                )
+                attempt_errors = list(attempt.errors)
+                if (
+                    attempt_complete
+                    and not attempt_errors
+                    and state.attempt is attempt
+                    and self._closing_process_pools.get(state.executor) is state
+                ):
+                    del self._closing_process_pools[state.executor]
+            all_errors.extend(attempt_errors)
         return all_errors
 
     def _force_close_process_pool(
