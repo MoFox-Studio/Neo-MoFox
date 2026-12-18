@@ -26,7 +26,7 @@ async def preflight_llm_providers(
     Returns:
         按配置顺序展开的安全结果；没有供应商时返回空列表。取消继续传播。
     """
-    from src.core.managers.llm_provider import preflight_provider
+    from src.core.utils.llm_provider import preflight_provider
 
     groups = await asyncio.gather(*(
         preflight_provider(model_config, provider, timeout=timeout, trust_env=trust_env)

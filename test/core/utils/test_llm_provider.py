@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
-from src.core.managers import llm_provider
+from src.core.utils import llm_provider
 
 
 class RecordingProbe:

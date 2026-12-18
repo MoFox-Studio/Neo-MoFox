@@ -19,7 +19,7 @@ async def main() -> None:
         APIProviderSection(name=name, client_type="openai", api_key="unused-offline-key")
         for name in ("first", "second")
     ], models=[])
-    with patch("src.core.managers.llm_provider.preflight_provider", side_effect=[
+    with patch("src.core.utils.llm_provider.preflight_provider", side_effect=[
         [ProviderProbeResult("unverified", "离线示例：未收到响应")],
         [ProviderProbeResult("available", "离线示例：端点可达", groups=1)],
     ]):

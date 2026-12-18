@@ -5,7 +5,7 @@
 ## 职责与调用链
 
 - Bot 在配置和日志就绪后调用 `src/app/runtime/llm_preflight.py` 的 `run_llm_preflight()`。该模块判断预检开关，通过 `preflight_llm_providers()` 并发调用单供应商入口，按配置顺序记录结果并更新界面。停机时仍由 Bot 等待活动任务退出后安排默认资源回收。
-- `src/core/managers/llm_provider.py` 的 `preflight_provider()` 为单个供应商准备输入。需要模型条目时复用 `ModelConfig.get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
+- `src/core/utils/llm_provider.py` 的 `preflight_provider()` 为单个供应商准备输入。需要模型条目时复用 `ModelConfig.get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
 - `get_provider_probe(client_type)` 选择测活能力；探测器只接收技术条目，不读取 Core 或 App 配置。OpenAI、Responses、Anthropic 与 Gemini 的测活复用相应的模型列表实现。
 - 插件查询完整清单时，`llm_api.list_provider_models()` 直接委托 Core 的 `list_provider_models()`，不经过启动预检。后者先用 `get_model_lister(client_type)` 确认默认适配器支持清单，再获取密钥。持有自定义注册表的调用方可用 `ModelClientRegistry.list_models_for_model()` 按注入的客户端分发，详见[模型列表公共能力](./model_listing.md)。
 - 测活只检查首个响应，不收集或报告完整模型清单，也不发送生成请求。Gemini 使用官方 `google-genai` SDK 并设置 `page_size=1`；探测使用独占临时资源，不借用生成池。OpenAI 与 Anthropic 的 HTTP 状态仍可作为端点可达性信息，例如 403 说明收到服务端响应，但不证明认证、生成权限或配额可用。

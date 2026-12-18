@@ -8,7 +8,7 @@ import pytest
 
 from src.app.runtime import llm_preflight
 from src.core.config.model_config import APIProviderSection, ModelConfig
-from src.core.managers import llm_provider
+from src.core.utils import llm_provider
 from src.kernel.llm.model_client.probe_contract import ProviderProbeResult
 
 

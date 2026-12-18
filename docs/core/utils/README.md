@@ -14,11 +14,13 @@
 - [user_query_helper](./user_query_helper.md): 用户中心查询与更新辅助。
 - [security](./security.md): API Key 认证依赖与受保护路由用法。
 - [troubleshooting](./troubleshooting.md): utils 相关常见故障排查。
+- [llm_provider](../../llm/model_client/provider_probe.md): 单供应商模型清单查询与非生成预检的领域配置准备。
 
 ## 当前代码结构
 
 - schema_sync.py: 数据库结构对齐
 - user_query_helper.py: 用户查询辅助
+- llm_provider.py: 单供应商模型清单查询和非生成预检的配置准备
 - security/: 安全相关工具
 - __init__.py: 对外导出
 

@@ -13,9 +13,9 @@ from src.kernel.llm.model_client.registry import ModelClientRegistry
 
 ROOT = Path(__file__).resolve().parents[3]
 NEW_MODULES = (
-    "src/core/managers/llm_provider.py", "src/app/runtime/llm_preflight.py",
+    "src/core/utils/llm_provider.py", "src/app/runtime/llm_preflight.py",
     "src/kernel/llm/model_client/provider_probe.py", "src/kernel/llm/model_client/probe_contract.py",
-    "test/core/managers/test_llm_provider.py", "test/app/test_llm_preflight.py",
+    "test/core/utils/test_llm_provider.py", "test/app/test_llm_preflight.py",
     "test/app/test_bot_supplier_boundary.py", "test/kernel/llm/test_supplier_boundary.py",
     "test/kernel/llm/test_supplier_probe_resources.py",
     "test/kernel/llm/test_supplier_architecture_contract.py",
@@ -50,7 +50,7 @@ def test_boundary_import_direction_and_bot_responsibility() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 assert not (node.module or "").startswith(("src.core", "src.app"))
-    provider = ast.parse((ROOT / "src/core/managers/llm_provider.py").read_text(encoding="utf-8"))
+    provider = ast.parse((ROOT / "src/core/utils/llm_provider.py").read_text(encoding="utf-8"))
     for node in ast.walk(provider):
         if isinstance(node, ast.ImportFrom):
             assert not (node.module or "").startswith("src.app")
