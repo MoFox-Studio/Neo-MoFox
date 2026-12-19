@@ -9,9 +9,9 @@ from src.core.config.model_config import APIProviderSection, ModelConfig
 from src.kernel.config.core import _merge_with_model_defaults
 
 
-@pytest.mark.parametrize("alias", ["gemini", "aiohttp_gemini", "google", "gemini_v2"])
-def test_gemini_alias_before_strict_choices(alias: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The file-loader merge and Pydantic validation both accept native aliases."""
+@pytest.mark.parametrize("alias", ["gemini", "Gemini", " GEMINI "])
+def test_gemini_normalization_before_strict_choices(alias: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """配置合并与 Pydantic 校验统一将 Gemini 大小写/空白写法归一化为 gemini。"""
     monkeypatch.setattr("src.core.config.get_core_config", lambda: SimpleNamespace(
         advanced=SimpleNamespace(force_sync_http=False, trust_env=False)
     ))
@@ -31,7 +31,7 @@ def test_vertex_is_explicitly_unsupported() -> None:
         APIProviderSection(client_type="vertex_ai")
 
 
-@pytest.mark.parametrize("value", ["gemni", "unknown", 123])
+@pytest.mark.parametrize("value", ["gemni", "unknown", "aiohttp_gemini", "gemini_v2", "google", 123])
 def test_unknown_provider_stays_strict(value: Any) -> None:
     """Invalid providers never fall back to OpenAI."""
     with pytest.raises(ValueError):

@@ -10,7 +10,7 @@ from src.kernel.config.core import _toml_format_value
 
 
 def test_escaped_gemini_alias_survives_auto_update(tmp_path: Path) -> None:
-    """首次加载识别带回车的别名，回写保留原值并可再次加载。"""
+    """首次加载识别带回车的 Gemini 写法，回写保留原值并可再次加载。"""
     path = tmp_path / "model.toml"
     # 显式提供可选数值，避免无关的 None 占位符影响第二次加载。
     task_sections = "\n".join(
@@ -18,7 +18,7 @@ def test_escaped_gemini_alias_survives_auto_update(tmp_path: Path) -> None:
         for name in ModelConfig.ModelTasksConfig.model_fields
     )
     path.write_text(
-        '[[api_providers]]\nname = "fixture"\nclient_type = "google\\r"\n'
+        '[[api_providers]]\nname = "fixture"\nclient_type = "gemini\\r"\n'
         '[[models]]\nname = "fixture-model"\nmodel_identifier = "fixture-id"\n'
         'api_provider = "fixture"\ncache_hit_price_in = 0.0\n' + task_sections,
         encoding="utf-8",
@@ -28,7 +28,7 @@ def test_escaped_gemini_alias_survives_auto_update(tmp_path: Path) -> None:
     assert ModelConfig.load(path, auto_update=True).api_providers[0].client_type == "gemini"
     assert path.read_bytes() != original
     with path.open("rb") as saved:
-        assert tomllib.load(saved)["api_providers"][0]["client_type"] == "google\r"
+        assert tomllib.load(saved)["api_providers"][0]["client_type"] == "gemini\r"
     assert ModelConfig.load(path, auto_update=True).api_providers[0].client_type == "gemini"
 
 

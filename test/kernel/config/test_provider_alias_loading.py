@@ -1,4 +1,4 @@
-"""PR181：自动更新必须接受模型已支持的 Gemini 别名。"""
+"""PR181：自动更新必须接受规范的 Gemini 大小写与空白写法，并拒绝已移除别名。"""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from src.kernel.config import ConfigBase, Field, SectionBase
 
 @pytest.mark.parametrize(
     "alias",
-    ["Gemini", " GOOGLE ", "AIOHTTP_GEMINI", " GeMiNi_V2 ", "google", "gemini_v2"],
+    ["gemini", "Gemini", " GEMINI "],
 )
 @pytest.mark.parametrize("entrypoint", ["load", "init"])
 def test_auto_update_accepts_existing_gemini_aliases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, entrypoint: str
 ) -> None:
-    """直接建模、普通加载与自动更新入口必须接受同一组已有别名。"""
+    """直接建模、普通加载与自动更新入口必须接受规范 Gemini 写法。"""
     path = tmp_path / "provider-alias.toml"
     # 显式提供无关可选数值，避免混入既有 None 序列化为空字符串的问题。
     task_sections = "\n".join(
@@ -54,7 +54,10 @@ def test_auto_update_accepts_existing_gemini_aliases(
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("value", ["gemni", "unknown", "vertex_ai", "OpenAI", " ANTHROPIC ", 123])
+@pytest.mark.parametrize(
+    "value",
+    ["gemni", "unknown", "vertex_ai", "aiohttp_gemini", "gemini_v2", "google", "OpenAI", " ANTHROPIC ", 123],
+)
 @pytest.mark.parametrize("entrypoint", ["load", "init"])
 def test_invalid_or_unpromised_alias_does_not_rewrite_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | int, entrypoint: str

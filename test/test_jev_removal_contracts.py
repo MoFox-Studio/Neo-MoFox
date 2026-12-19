@@ -63,8 +63,7 @@ def test_provider_schema_has_no_removed_choices() -> None:
     """界面和 TOML 字段说明均不再把已移除类型展示成可用选项。"""
     field = APIProviderSection.model_fields["client_type"]
     assert set(get_args(field.annotation)) == {
-        "openai", "openai_response", "anthropic", "gemini", "aiohttp_gemini",
-        "google", "gemini_v2", "bedrock",
+        "openai", "openai_response", "anthropic", "gemini", "bedrock",
     }
     description = (field.description or "").casefold()
     assert "jev" not in description and "typesafe" not in description

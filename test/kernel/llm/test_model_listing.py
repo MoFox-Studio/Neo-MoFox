@@ -589,7 +589,7 @@ async def test_anthropic_list_models_rejects_malformed_pages_and_bad_cursors(
 
 @pytest.mark.parametrize(("alias", "field"), [
     (" OPENAI ", "openai"), ("openai-response", "responses"), ("openai.responses", "responses"),
-    ("Anthropic", "anthropic"), ("google", "gemini"), ("gemini-v2", "gemini"),
+    ("Anthropic", "anthropic"), (" GEMINI ", "gemini"),
     ("amazon-bedrock", "bedrock"),
 ])
 def test_lister_selection_agrees_for_default_and_injected_clients(alias: str, field: str) -> None:

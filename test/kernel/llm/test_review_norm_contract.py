@@ -117,8 +117,7 @@ def test_result_documentation_matches_current_contract() -> None:
 
 
 @pytest.mark.parametrize(("client_type", "field"), [
-    ("gemini", "gemini"), ("aiohttp_gemini", "gemini"), ("gemini_v2", "gemini"),
-    ("google", "gemini"), (" AIOHTTP-Gemini ", "gemini"),
+    ("gemini", "gemini"), (" GEMINI ", "gemini"),
     ("openai", "openai"), ("anthropic", "anthropic"),
     ("openai_response", "responses"), ("responses", "responses"), ("openai.responses", "responses"),
     ("bedrock", "bedrock"), ("amazon_bedrock", "bedrock"), ("bedrock_converse", "bedrock"),

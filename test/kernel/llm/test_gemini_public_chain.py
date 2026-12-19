@@ -129,7 +129,7 @@ def public_config(monkeypatch: pytest.MonkeyPatch) -> ModelConfig:
             name=name,
             base_url=f"https://{name}.invalid/proxy/v1beta",
             api_key=f"dummy-{name}",
-            client_type="google",
+            client_type="gemini",
             max_retry=0,
             retry_interval=0,
             timeout=5,

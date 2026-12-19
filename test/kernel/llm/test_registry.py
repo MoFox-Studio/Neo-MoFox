@@ -101,27 +101,12 @@ def test_registry_get_gemini_client():
     assert isinstance(client, FakeGeminiClient)
 
 
-def test_registry_get_aiohttp_gemini_client():
-    """测试获取aiohttp_gemini客户端（当配置时）。"""
-    # 创建一个假的gemini客户端
-    class FakeGeminiClient:
-        async def create(self, **kwargs: Any):
-            raise NotImplementedError
-
-    registry = ModelClientRegistry(gemini=cast(Any, FakeGeminiClient()))
-    model = _model_entry(client_type="aiohttp_gemini", api_provider="Google")
-
-    client = registry.get_client_for_model(model)
-
-    assert isinstance(client, FakeGeminiClient)
-
-
 @pytest.mark.parametrize(
     "client_type",
-    ["gemini", "Gemini", "GEMINI", "gemini_v2", "Gemini-V2", "google", "aiohttp_gemini"],
+    ["gemini", "Gemini", "GEMINI", " GEMINI "],
 )
 def test_registry_default_gemini_client(client_type: str) -> None:
-    """已支持的 Gemini 别名默认路由到真实 Gemini 客户端。"""
+    """规范 Gemini 类型（含大小写与空白）默认路由到真实 Gemini 客户端。"""
     registry = ModelClientRegistry()
     model = _model_entry(client_type=client_type, api_provider="Google")
 
@@ -133,15 +118,28 @@ def test_registry_default_gemini_client(client_type: str) -> None:
 
 @pytest.mark.parametrize(
     "client_type",
-    ["gemini", "Gemini", "GEMINI", "gemini_v2", "Gemini-V2", "google", "aiohttp_gemini"],
+    ["gemini", "Gemini", "GEMINI", " GEMINI "],
 )
 def test_registry_unregistered_gemini_does_not_fallback_to_openai(client_type: str):
-    """已识别的 Gemini 别名未注册时必须报错，不能回退到 OpenAI。"""
+    """Gemini 未注册时必须报错，不能回退到 OpenAI。"""
     registry = ModelClientRegistry()
     registry.gemini = None
     model = _model_entry(client_type=client_type, api_provider="Google")
 
     with pytest.raises(LLMConfigurationError, match="Gemini client 未注册"):
+        registry.get_client_for_model(model)
+
+
+@pytest.mark.parametrize(
+    "client_type",
+    ["aiohttp_gemini", "aiohttp-gemini", "gemini_v2", "gemini-v2", "google", " GOOGLE "],
+)
+def test_registry_rejects_removed_gemini_aliases(client_type: str) -> None:
+    """已移除的 Gemini 别名必须被拒绝，不能路由到 Gemini 或回退到 OpenAI。"""
+    registry = ModelClientRegistry()
+    model = _model_entry(client_type=client_type, api_provider="Google")
+
+    with pytest.raises(LLMProviderUnavailableError, match="不支持的 client_type"):
         registry.get_client_for_model(model)
 
 
@@ -213,9 +211,7 @@ def test_registry_rejects_missing_client_type() -> None:
     ("openai.responses", "responses"),
     ("responses", "responses"),
     ("gemini", "gemini"),
-    (" AIOHTTP-GEMINI ", "gemini"),
-    ("gemini-v2", "gemini"),
-    ("google", "gemini"),
+    (" GEMINI ", "gemini"),
     ("bedrock", "bedrock"),
     ("amazon-bedrock", "bedrock"),
     ("BEDROCK_CONVERSE", "bedrock"),

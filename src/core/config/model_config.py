@@ -65,9 +65,6 @@ class APIProviderSection(SectionBase):
         "openai_response",
         "anthropic",
         "gemini",
-        "aiohttp_gemini",
-        "google",
-        "gemini_v2",
         "bedrock",
     ] = Field(
         default="openai",
@@ -90,12 +87,12 @@ class APIProviderSection(SectionBase):
     @field_validator("client_type", mode="before")
     @classmethod
     def normalize_client_type(cls, value: Any) -> Any:
-        """归一原生 Gemini 别名，不导入 SDK 或自动切换认证后端。"""
+        """归一 Gemini 的大小写与首尾空白，不导入 SDK 或自动切换认证后端。"""
         if isinstance(value, str):
             normalized = value.strip().casefold()
             if normalized == "vertex_ai":
                 raise ValueError("Vertex AI is unsupported; use Gemini Developer API")
-            if normalized in {"gemini", "aiohttp_gemini", "google", "gemini_v2"}:
+            if normalized == "gemini":
                 return "gemini"
         return value
 

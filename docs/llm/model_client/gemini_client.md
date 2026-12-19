@@ -15,7 +15,7 @@
 - `gemini_client.py` 调用官方 SDK 的 `aio.models.generate_content` / `generate_content_stream`。SDK 负责认证、序列化、HTTP 和基础流解码；MoFox 的 `gemini_codec.py` 显式转换消息、工具声明、响应与统一 `StreamEvent`，不自行实现 REST/SSE 解析器。
 - MoFox 经 `kernel.network` 创建自己的 `httpx.AsyncClient`，通过公开的 `types.HttpOptions(httpx_async_client=...)` 注入 SDK。超时、环境代理、IPv4、连接池与关闭由这一层管理；不使用 SDK chats 管理第二份历史。
 - 显式设置 `vertexai=False`，只支持 API key 模式的 **Gemini Developer API**。`vertex_ai` 明确拒绝，不支持 Vertex 的 ADC/OAuth、project/location 或资源路径。
-- 默认 registry 已装配 Gemini。推荐 `client_type="gemini"`；现有原生别名 `aiohttp_gemini`、`gemini_v2`、`google` 也可分发。注册分发和签名工具续轮共享大小写、首尾空白及连字符归一化规则；别名可续轮，但 provider、端点/API 版本和模型来源锁不会放宽。Gemini 不会静默改走 OpenAI。OpenAI-compatible 网关需显式选择 `client_type="openai"`，不能与本适配器混用。
+- 默认 registry 已装配 Gemini，仅支持 `client_type="gemini"`（支持大小写与首尾空白归一化；不再支持 `aiohttp_gemini`、`gemini_v2`、`google` 别名）。注册分发和签名工具续轮共享归一化规则，但 provider、端点/API 版本和模型来源锁不会放宽。Gemini 不会静默改走 OpenAI。OpenAI-compatible 网关需显式选择 `client_type="openai"`，不能与本适配器混用。
 - SDK 内层 HTTP 尝试配置为 `HttpRetryOptions(attempts=1)`，外层重试由 MoFox policy 管理。**AFC（automatic function calling）与 `automatic_continuation` 均显式关闭**；只传工具 schema，不把 Python callable 交给 SDK，工具由 MoFox/调用方执行。
 
 ## 配置

@@ -51,7 +51,7 @@ async def test_runtime_contract_and_owned_close(monkeypatch: pytest.MonkeyPatch)
     result = provider_probe.ProviderProbeResult("available", "固定消息")
     with pytest.raises(FrozenInstanceError):
         result.detail = "更改"  # type: ignore[misc]
-    assert provider_probe.get_provider_probe(" AIOHTTP-GEMINI ").requires_model_entries
+    assert provider_probe.get_provider_probe(" GEMINI ").requires_model_entries
     assert not provider_probe.get_provider_probe("openai").requires_model_entries
     assert provider_probe.get_provider_probe("openai").allows_anonymous_probe
     assert not provider_probe.get_provider_probe("gemini").allows_anonymous_probe
@@ -139,7 +139,7 @@ async def test_sdk_probe_groups_closes_and_sanitizes(monkeypatch: pytest.MonkeyP
         return transport
 
     monkeypatch.setattr(gemini_client, "build_httpx_transport", factory)
-    results = await get_provider_probe("google").check([
+    results = await get_provider_probe("gemini").check([
         entry(), entry(model_identifier="n"), entry(api_key="other-key"),
         entry(base_url="http://unsafe.invalid"),
     ], 1.0)
@@ -191,9 +191,9 @@ async def test_probe_preserves_all_group_dimensions(
     assert all("private-header" not in item.detail for item in results)
 
 
-@pytest.mark.parametrize("alias", ["gemini", " GOOGLE ", "aiohttp-gemini", "gemini-v2"])
+@pytest.mark.parametrize("alias", ["gemini", " Gemini ", "GEMINI"])
 def test_registry_replay_alias_contract(alias: str) -> None:
-    """注册表保持原始别名和精确来源锁，不放宽其他协议。"""
+    """注册表保持规范 Gemini 写法归一化与精确来源锁，不放宽其他协议。"""
     clients = registry.ModelClientRegistry()
     model = entry(client_type=alias)
     target = target_identity(model)

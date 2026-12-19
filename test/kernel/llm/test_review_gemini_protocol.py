@@ -273,11 +273,10 @@ async def test_adjacent_unnamed_parts_replay_parallel_same_name_calls_in_order(
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("client_type", [
-    "gemini", "gemini-v2", "aiohttp-gemini", " Gemini ",
-    "GEMINI_V2", " aiohttp_GEMINI ", "GOOGLE",
+    "gemini", " Gemini ", "GEMINI",
 ])
 async def test_raw_model_aliases_complete_two_tool_rounds(stream: bool, client_type: str) -> None:
-    """原始 ModelSet 别名经过相同分类规则，连续两个工具轮及第三次请求均成功。"""
+    """规范 Gemini 写法经过相同分类规则，连续两个工具轮及第三次请求均成功。"""
     observed: list[dict[str, Any]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -326,12 +325,12 @@ async def test_locked_target_rejects_changes_before_http(
 
     client = GeminiChatClient(transport=httpx.MockTransport(handler))
     try:
-        response = await _request(_model("gemini-v2"), client).send(stream=stream)
+        response = await _request(_model("gemini"), client).send(stream=stream)
         await response
         response.add_payload(LLMPayload(
             ROLE.TOOL_RESULT, ToolResult({"ok": True}, call_id=response.call_list[0].id),
         ))
-        changed = _model("gemini-v2")
+        changed = _model("gemini")
         changed[field] = value
         response.model_set = [changed]
         with pytest.raises(LLMContextError, match="no matching configured target"):

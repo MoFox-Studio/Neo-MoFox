@@ -36,7 +36,7 @@ _CLIENT_SPECS = {
     "openai": _ClientSpec(OpenAIChatClient, OpenAIModelLister),
     "responses": _ClientSpec(OpenAIResponsesClient, OpenAIModelLister, ("openai_response", "openai.responses")),
     "anthropic": _ClientSpec(AnthropicChatClient, AnthropicModelLister),
-    "gemini": _ClientSpec(get_default_gemini_client, GeminiModelLister, ("aiohttp_gemini", "gemini_v2", "google")),
+    "gemini": _ClientSpec(get_default_gemini_client, GeminiModelLister),
     "bedrock": _ClientSpec(None, None, ("amazon_bedrock", "bedrock_converse")),
 }
 _CLIENT_TYPES = {alias: name for name, spec in _CLIENT_SPECS.items() for alias in (name, *spec.aliases)}

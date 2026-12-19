@@ -59,7 +59,7 @@ def _model_entry(**overrides: Any) -> ModelEntry:
 
 @pytest.mark.parametrize(
     "client_type",
-    ["gemini", "bedrock", "google", "vertex_ai", "amazon_bedrock"],
+    ["gemini", "bedrock", "vertex_ai", "amazon_bedrock", "google", "aiohttp_gemini", "gemini_v2"],
 )
 def test_unregistered_provider_is_retryable_for_failover(client_type: str) -> None:
     """未注册或不支持的 provider 必须允许 failover。"""
