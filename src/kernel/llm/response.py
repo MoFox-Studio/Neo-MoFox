@@ -152,6 +152,7 @@ class LLMResponse:
             meta_data=dict(getattr(self._upper, "meta_data", {})),
             enable_metrics=getattr(self._upper, "enable_metrics", True),
             context_manager=self.context_manager,
+            policy=getattr(self._upper, "policy", None),
         )
         req.payloads = list(self.payloads)
         with retry_scope(self._inspection.logical if self._inspection else None):
@@ -454,6 +455,7 @@ class LLMResponse:
             meta_data=dict(getattr(self._upper, "meta_data", {})),
             enable_metrics=getattr(self._upper, "enable_metrics", True),
             context_manager=self.context_manager,
+            policy=getattr(self._upper, "policy", None),
         )
         req.payloads = list(self.payloads)
         return await req.send(auto_append_response=auto_append_response, stream=stream)
