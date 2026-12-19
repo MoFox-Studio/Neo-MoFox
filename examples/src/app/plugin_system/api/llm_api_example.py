@@ -18,7 +18,7 @@ from src.core.config.model_config import APIProviderSection, ModelConfig  # noqa
 class OfflineLister:
     """为示例返回固定模型元数据，不创建网络资源。"""
 
-    async def list_models(self, *, model_set: Any, timeout: float, first_page_only: bool = False) -> list[ProviderModelInfo]:
+    async def list_models(self, *, model_set: Any, timeout: float) -> list[ProviderModelInfo]:
         """用固定条目代替实际供应商的模型清单。"""
         return [ProviderModelInfo("demo-model", display_name="离线演示模型")]
 

@@ -15,7 +15,6 @@ from src.kernel.llm.model_client import (  # noqa: E402
     ProviderModelInfo,
     StreamEvent,
 )
-from src.kernel.llm.model_client.provider_probe import get_provider_probe  # noqa: E402
 from src.kernel.llm.types import ModelEntry  # noqa: E402
 
 
@@ -42,11 +41,9 @@ class OfflineModelClient:
         return None, None, None, None, None
 
     async def list_models(
-        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        self, *, model_set: Any, timeout: float,
     ) -> list[ProviderModelInfo]:
         """返回固定离线条目，不访问 model_set、网关或外部服务。"""
-        if first_page_only:
-            return []
         return [
             ProviderModelInfo(
                 model_id="offline-demo",
@@ -79,9 +76,6 @@ async def main() -> None:
         "extra_params": {},
     }
     registry = ModelClientRegistry(openai=OfflineModelClient())
-    probe = get_provider_probe("openai", registry=registry)
-    result, = await probe.check([dict(model)], timeout=0.5)
-    print(result.status, result.detail)
     models = await registry.list_models_for_model(model, timeout=0.5)
     for item in models:
         print(
