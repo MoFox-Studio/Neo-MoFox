@@ -1,8 +1,9 @@
 """定义模型客户端协议、兼容结果对象和供应商无关的流事件。"""
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from ..payload import LLMPayload, LLMUsable, ReasoningText
 from ..provider_state import ProviderReplayState

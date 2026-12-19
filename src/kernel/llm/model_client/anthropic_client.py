@@ -7,27 +7,24 @@ Anthropic 模型客户端实现。
 
 from __future__ import annotations
 
-# 这个模块把内部 payload 模型适配到 Anthropic 的 message 和 tool 格式。
-# timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
-# 这样当前文件可以更聚焦在 Anthropic 特有的转换规则和流处理上。
-
 import asyncio
 import json
 import threading
+from collections.abc import AsyncIterator
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx
-from typing import Any, AsyncIterator, cast
 
 from src.kernel.llm.payload.tooling import LLMUsable
 from src.kernel.network import build_httpx_transport
 
 from ..exceptions import LLMAPIError, LLMConfigurationError
 from ..payload import Image, LLMPayload, ReasoningText, Text, ToolCall, ToolResult
+from ..request_trace import provider_attempt, start_provider
 from ..roles import ROLE
 from ..token_counter import count_payload_tokens
 from .base import ProviderModelInfo, StreamEvent
-from ..request_trace import provider_attempt, start_provider
 from .shared import (
     ListingBudget,
     advance_pagination_cursor,
@@ -36,12 +33,16 @@ from .shared import (
     ephemeral_httpx_client,
     extract_model_params,
     extract_model_transport_params,
-    request_models_http,
-    validate_list_models_request,
     inject_reason_parameter,
     log_provider_request_body,
     normalize_schema_for_grammar,
+    request_models_http,
+    validate_list_models_request,
 )
+
+# 这个模块把内部 payload 模型适配到 Anthropic 的 message 和 tool 格式。
+# timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
+# 这样当前文件可以更聚焦在 Anthropic 特有的转换规则和流处理上。
 
 
 _ClientCacheKey = tuple[str, str | None, int, float | None, bool, bool]
@@ -766,6 +767,6 @@ class AnthropicChatClient:
 
 __all__ = [
     "AnthropicChatClient",
-    "_payloads_to_anthropic_messages",
     "_parse_anthropic_message",
+    "_payloads_to_anthropic_messages",
 ]

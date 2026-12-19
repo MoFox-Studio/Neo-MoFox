@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from dataclasses import FrozenInstanceError
-import inspect
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -432,6 +432,7 @@ async def test_probe_ignores_generation_shape_but_generation_rejects_before_post
 def test_probe_check_annotations_resolve_without_import_order_dependency() -> None:
     """探测入口的真实类型注解可解析，不依赖仅类型检查期的名称绑定。"""
     from typing import get_type_hints
+
     from src.kernel.llm.model_client.provider_probe import ProviderProbeResult
     hints = get_type_hints(gemini_client.GeminiProviderProbe.check)
     assert hints["return"] == list[ProviderProbeResult]

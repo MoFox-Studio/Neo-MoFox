@@ -7,21 +7,20 @@ OpenAI 模型客户端实现。
 
 from __future__ import annotations
 
-# 这个模块把内部 payload 模型适配到 OpenAI 兼容的 chat、embedding 和 rerank
-# 接口上。timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
-# 这样当前文件可以更聚焦在 provider 特有的 payload 映射和 SDK 行为上。
-
 import asyncio
-import httpx
+import contextlib
 import json
-import pybase64 as base64
 import threading
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import pybase64 as base64
 from openai import APIStatusError, AsyncOpenAI
 from openai.pagination import AsyncCursorPage
 from openai.types import Model
-from pathlib import Path
-from typing import Any, AsyncIterator
-from urllib.parse import urlsplit
 
 from src.kernel.llm.payload.tooling import LLMUsable
 from src.kernel.llm.tool_call_compat import (
@@ -39,11 +38,19 @@ from ..exceptions import (
     LLMTimeoutError,
     parse_retry_after,
 )
-from ..payload import Image, LLMPayload, ReasoningText, Text, ToolCall, ToolResult, Video
+from ..payload import (
+    Image,
+    LLMPayload,
+    ReasoningText,
+    Text,
+    ToolCall,
+    ToolResult,
+    Video,
+)
+from ..request_trace import provider_attempt, start_provider
 from ..roles import ROLE
 from ..token_counter import count_payload_tokens
 from .base import ProviderModelInfo, StreamEvent
-from ..request_trace import provider_attempt, start_provider
 from .shared import (
     ListingBudget,
     advance_pagination_cursor,
@@ -53,10 +60,14 @@ from .shared import (
     ephemeral_httpx_client,
     extract_model_params,
     extract_model_transport_params,
-    validate_list_models_request,
     log_provider_request_body,
     normalize_schema_for_grammar,
+    validate_list_models_request,
 )
+
+# 这个模块把内部 payload 模型适配到 OpenAI 兼容的 chat、embedding 和 rerank
+# 接口上。timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
+# 这样当前文件可以更聚焦在 provider 特有的 payload 映射和 SDK 行为上。
 
 
 def _is_data_url(value: str) -> bool:
@@ -797,8 +808,8 @@ class OpenAIChatClient:
             if cached is not None:
                 return cached
 
-        from openai import AsyncOpenAI
         import httpx
+        from openai import AsyncOpenAI
 
         limits = httpx.Limits(
             max_connections=100,
@@ -1132,10 +1143,8 @@ class OpenAIChatClient:
                     force_ipv4=force_ipv4,
                 )
                 if stale is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         await stale.close()
-                    except Exception:
-                        pass
             raise
 
         if trace is not None:

@@ -25,19 +25,20 @@ OpenAI Responses API 模型客户端实现。
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Mapping
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
 
 from src.kernel.llm.payload.tooling import LLMUsable
 
 from ..exceptions import LLMConfigurationError, LLMContentFilterError
 from ..payload import Image, LLMPayload, ReasoningText, Text, ToolCall, ToolResult
+from ..request_trace import provider_attempt, start_provider
 from ..roles import ROLE
 from ..token_counter import count_payload_tokens
 from ..tool_call_compat import build_tool_call_compat_prompt
 from .base import StreamEvent
-from ..request_trace import provider_attempt, start_provider
 from .openai_client import (
     OpenAIChatClient,
     _extract_usage_from_obj,
@@ -726,10 +727,8 @@ class OpenAIResponsesClient(OpenAIChatClient):
                     force_ipv4=force_ipv4,
                 )
                 if stale is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         await stale.close()
-                    except Exception:
-                        pass
             raise
 
         trace.raw(resp)
@@ -858,8 +857,8 @@ class OpenAIResponsesClient(OpenAIChatClient):
 
 __all__ = [
     "OpenAIResponsesClient",
-    "_payloads_to_response_input",
     "_extract_response_output",
     "_extract_responses_usage",
     "_merge_tools",
+    "_payloads_to_response_input",
 ]

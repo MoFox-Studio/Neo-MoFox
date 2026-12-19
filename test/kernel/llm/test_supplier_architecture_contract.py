@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.kernel.llm import LLMRequest, LLMPayload, ROLE, Text
+from src.kernel.llm import ROLE, LLMPayload, LLMRequest, Text
 from src.kernel.llm.model_client.registry import ModelClientRegistry
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -106,8 +106,8 @@ async def test_public_request_accepts_create_only_client_without_lifecycle_intro
 @pytest.mark.parametrize("extra", [[], {"gemini": []}])
 def test_endpoint_parser_rejects_only_required_container_shapes(extra: Any) -> None:
     """端点解析拒绝必需容器错误，独立于生成参数形状检查。"""
-    from src.kernel.llm.model_client.gemini_codec import resolve_gemini_endpoint
     from src.kernel.llm.exceptions import LLMConfigurationError
+    from src.kernel.llm.model_client.gemini_codec import resolve_gemini_endpoint
 
     with pytest.raises(LLMConfigurationError):
         resolve_gemini_endpoint({"model_identifier": "local", "extra_params": extra})
@@ -116,6 +116,7 @@ def test_endpoint_parser_rejects_only_required_container_shapes(extra: Any) -> N
 async def test_legacy_probe_transport_failure_is_safe_and_isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     """旧协议传输失败变为安全未验证，后一个条目仍能报告 HTTP 状态。"""
     import httpx
+
     from src.kernel.llm.model_client.provider_probe import get_provider_probe
 
     original = httpx.AsyncClient
