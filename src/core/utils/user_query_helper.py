@@ -3,6 +3,7 @@
 提供统一的用户信息查询接口，处理 PersonInfo 与其他表的关联。
 """
 
+import asyncio
 import time
 import json
 import hashlib
@@ -78,6 +79,8 @@ class UserQueryHelper:
         self._PersonInfo = PersonInfo
         self._ChatStreams = ChatStreams
         self._Messages = Messages
+        # CoreSink 会为每条入站消息创建独立任务；锁住首次查询与创建，避免同一用户并发重复插入。
+        self._person_creation_lock = asyncio.Lock()
 
     def generate_raw_person_id(self, platform: str, user_id: str) -> str:
         """生成原始格式的 person_id
@@ -124,38 +127,37 @@ class UserQueryHelper:
         """
         person_id = self.generate_person_id(platform, user_id)
 
-        # 1. 尝试获取
-        existing = await self.person_crud.get_by(person_id=person_id)
-        if existing:
-            # 2. 更新最后交互时间
-            await self.person_crud.update(
-                existing.id,
-                {
-                    "last_interaction": time.time(),
-                    "interaction_count": existing.interaction_count + 1,
-                },
-            )
-            return existing, False
+        # CoreSink.send() 会为每条消息并发创建回调任务，因此查询和首次插入必须在同一锁内重检。
+        async with self._person_creation_lock:
+            existing = await self.person_crud.get_by(person_id=person_id)
+            if existing:
+                await self.person_crud.update(
+                    existing.id,
+                    {
+                        "last_interaction": time.time(),
+                        "interaction_count": existing.interaction_count + 1,
+                    },
+                )
+                return existing, False
 
-        # 3. 创建新用户
-        now = time.time()
-        person_data = {
-            "person_id": person_id,
-            "platform": platform,
-            "user_id": user_id,
-            "nickname": nickname,
-            "cardname": cardname,
-            "first_interaction": now,
-            "last_interaction": now,
-            "interaction_count": 1,
-            "attitude": 50,
-            "created_at": now,
-            "updated_at": now,
-        }
+            now = time.time()
+            person_data = {
+                "person_id": person_id,
+                "platform": platform,
+                "user_id": user_id,
+                "nickname": nickname,
+                "cardname": cardname,
+                "first_interaction": now,
+                "last_interaction": now,
+                "interaction_count": 1,
+                "attitude": 50,
+                "created_at": now,
+                "updated_at": now,
+            }
 
-        person = await self.person_crud.create(person_data)
-        logger.info(f"创建新用户：{person_id} ({nickname})")
-        return person, True
+            person = await self.person_crud.create(person_data)
+            logger.info(f"创建新用户：{person_id} ({nickname})")
+            return person, True
 
     async def update_person_info(
         self,
