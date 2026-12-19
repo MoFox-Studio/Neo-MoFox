@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from src.kernel.llm import LLMPayload, LLMUsable  # noqa: E402
+from src.kernel.llm import LLMPayload, LLMUsable, ReasoningText  # noqa: E402
 from src.kernel.llm.model_client import (  # noqa: E402
     ModelClientRegistry,
     ProviderModelInfo,
@@ -35,9 +35,11 @@ class OfflineModelClient:
         str | None,
         list[dict[str, Any]] | None,
         AsyncIterator[StreamEvent] | None,
+        str | list[ReasoningText] | None,
+        dict[str, Any] | None,
     ]:
         """满足聊天客户端协议，但不发起模型请求。"""
-        return None, None, None
+        return None, None, None, None, None
 
     async def list_models(
         self, *, model_set: Any, timeout: float, first_page_only: bool = False,

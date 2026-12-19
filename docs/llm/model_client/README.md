@@ -14,6 +14,7 @@ model_client/
 ├── responses_client.py  # OpenAI Responses API 客户端（内置 web_search 等服务端工具）
 ├── gemini_client.py     # Gemini 客户端（官方 google-genai SDK，原生 Developer API）
 ├── gemini_codec.py      # Gemini 负载与结果转换（消息/工具编解码、签名状态）
+├── probe_contract.py    # 非生成探测的轻量值与状态映射契约
 ├── provider_probe.py    # 非生成探测与默认自有资源回收
 ├── registry.py          # 客户端注册表（ModelClientRegistry）
 ├── shared.py            # 共享工具
@@ -58,7 +59,13 @@ class ChatModelClient(Protocol):
         request_name: str,
         model_set: Any,
         stream: bool,
-    ) -> tuple[str | None, list[dict[str, Any]] | None, AsyncIterator[StreamEvent] | None]:
+    ) -> ModelClientResult | tuple[
+        str | None,
+        list[dict[str, Any]] | None,
+        AsyncIterator[StreamEvent] | None,
+        str | list[ReasoningText] | None,
+        dict[str, Any] | None,
+    ]:
         """发起一次聊天请求。"""
 ```
 
