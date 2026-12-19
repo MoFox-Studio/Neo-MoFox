@@ -142,3 +142,37 @@ async def test_legacy_probe_transport_failure_is_safe_and_isolated(monkeypatch: 
     assert [item.status for item in result] == ["unverified", "available"]
     assert "sentinel-secret" not in repr(result)
     assert calls == 2
+
+
+def test_probe_imports_only_client_type_resolution_from_registry() -> None:
+    """探活仅共享类型归一化，不依赖注册表对象、清单工厂或私有配置。"""
+    path = ROOT / "src/kernel/llm/model_client/provider_probe.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            for alias in node.names:
+                assert alias.name.split(".")[-1] != "registry"
+                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "registry":
+                    imports.append((node.level, node.module or "", alias.name))
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            assert name not in {"ModelClientRegistry", "get_model_lister", "registry"}
+            assert not name.endswith("_SPECS")
+    assert imports == [(1, "registry", "resolve_client_type")]
+
+
+def test_listing_and_probe_signatures_are_independent() -> None:
+    """清单只接收技术条目和超时，探活工厂只接收客户端类型。"""
+    from inspect import signature
+
+    from src.kernel.llm.model_client import ModelLister, provider_probe
+    from src.kernel.llm.model_client.registry import get_model_lister
+
+    assert list(signature(provider_probe.get_provider_probe).parameters) == ["client_type"]
+    assert list(signature(ModelLister.list_models).parameters) == ["self", "model_set", "timeout"]
+    clients = ModelClientRegistry()
+    for kind in ("openai", "responses", "anthropic", "gemini"):
+        for target in (get_model_lister(kind), getattr(clients, kind)):
+            assert target is not None
+            assert list(signature(target.list_models).parameters) == ["model_set", "timeout"]

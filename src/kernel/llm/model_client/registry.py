@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, cast
+from typing import cast
 
 from ..exceptions import LLMConfigurationError, LLMProviderUnavailableError
 from ..types import ModelEntry
@@ -25,20 +25,19 @@ from .responses_client import OpenAIResponsesClient
 
 @dataclass(frozen=True, slots=True)
 class _ClientSpec:
-    """统一声明聊天工厂、独立清单能力、探活策略及别名。"""
+    """统一声明聊天工厂、独立清单能力及别名。"""
 
     chat_factory: Callable[[], ChatModelClient] | None
     lister_factory: type[ModelLister] | None
-    probe: Literal["models", "grouped", "http"]
     aliases: tuple[str, ...] = ()
 
 
 _CLIENT_SPECS = {
-    "openai": _ClientSpec(OpenAIChatClient, OpenAIModelLister, "models"),
-    "responses": _ClientSpec(OpenAIResponsesClient, OpenAIModelLister, "models", ("openai_response", "openai.responses")),
-    "anthropic": _ClientSpec(AnthropicChatClient, AnthropicModelLister, "models"),
-    "gemini": _ClientSpec(get_default_gemini_client, GeminiModelLister, "grouped", ("aiohttp_gemini", "gemini_v2", "google")),
-    "bedrock": _ClientSpec(None, None, "http", ("amazon_bedrock", "bedrock_converse")),
+    "openai": _ClientSpec(OpenAIChatClient, OpenAIModelLister),
+    "responses": _ClientSpec(OpenAIResponsesClient, OpenAIModelLister, ("openai_response", "openai.responses")),
+    "anthropic": _ClientSpec(AnthropicChatClient, AnthropicModelLister),
+    "gemini": _ClientSpec(get_default_gemini_client, GeminiModelLister, ("aiohttp_gemini", "gemini_v2", "google")),
+    "bedrock": _ClientSpec(None, None, ("amazon_bedrock", "bedrock_converse")),
 }
 _CLIENT_TYPES = {alias: name for name, spec in _CLIENT_SPECS.items() for alias in (name, *spec.aliases)}
 
@@ -51,7 +50,7 @@ def _normalize_client_type(client_type: object) -> str:
 
 
 def resolve_client_type(client_type: object) -> str:
-    """把已识别的客户端类型解析为请求分发与预检共用的类型名。
+    """把已识别的客户端类型解析为规范客户端类型名。
 
     Args:
         client_type: 原始类型值，可以来自未经配置层校验的技术条目。

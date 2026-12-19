@@ -435,63 +435,23 @@ class GeminiModelLister:
         *,
         model_set: Any,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """按模型传输配置列出 Gemini 模型，清单操作不进入生成池。"""
         validate_list_models_request(
             model_set, timeout, client_label="GeminiModelLister"
         )
         snapshot = resolve_gemini_transport(model_set)
-        return await self._list_models_from_snapshot(
-            snapshot, timeout=timeout, first_page_only=first_page_only,
-        )
+        return await self._list_models_from_snapshot(snapshot, timeout=timeout)
 
     async def _list_models_from_snapshot(
         self,
         snapshot: GeminiTransportSnapshot,
         *,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
-        """基于冻结传输快照执行首页 SDK 或完整原生 HTTP 清单。"""
+        """按冻结传输快照裁剪预算，通过 SDK 获取完整清单。"""
         effective_timeout = min(float(timeout), snapshot.timeout)
-        if first_page_only:
-            return await self._list_first_page_from_sdk(snapshot, effective_timeout)
         return await self._list_full_pages_from_sdk(snapshot, effective_timeout)
-
-    async def _list_first_page_from_sdk(
-        self, snapshot: GeminiTransportSnapshot, timeout: float,
-    ) -> list[ProviderModelInfo]:
-        """通过 SDK 读取 ``page_size=1`` 首页并关闭临时 SDK/HTTP 资源。"""
-        http = _build_gemini_http_client(
-            snapshot, timeout, borrowed_transport=self._transport,
-        )
-        lease: _ClientLease | None = None
-        primary_error: BaseException | None = None
-        try:
-            try:
-                sdk = _build_gemini_sdk_client(snapshot, timeout, http)
-                lease = _ClientLease(sdk, http)
-                async with asyncio.timeout(timeout):
-                    pager = await sdk.aio.models.list(
-                        config={"page_size": _MODEL_LIST_PROBE_PAGE_SIZE},
-                    )
-                    page = getattr(pager, "page", None)
-                    if not isinstance(page, list):
-                        raise LLMAPIError("Gemini model listing returned an invalid first page")
-                    return [
-                        info
-                        for item in page
-                        if (info := _gemini_model_info(item)) is not None
-                    ]
-            except BaseException as primary:
-                primary_error = primary
-                raise
-        finally:
-            await _close_gemini_ephemeral_resources(
-                lease, http, primary_error,
-                note="Gemini 首页清单资源清理也发生错误；主异常保持不变。",
-            )
 
     async def _list_full_pages_from_sdk(
         self, snapshot: GeminiTransportSnapshot, timeout: float,
@@ -688,13 +648,11 @@ class GeminiChatClient:
         *,
         model_set: Any,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """委托无状态 Gemini 清单能力，不触碰生成客户端池。"""
         return await GeminiModelLister(transport=self._transport).list_models(
             model_set=model_set,
             timeout=timeout,
-            first_page_only=first_page_only,
         )
 
     async def create(

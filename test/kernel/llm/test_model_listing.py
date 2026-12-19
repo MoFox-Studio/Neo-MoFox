@@ -69,7 +69,7 @@ async def test_provider_model_info_is_frozen_and_protocol_is_runtime_shape() -> 
         """返回固定模型的离线 ModelLister 替身。"""
 
         async def list_models(
-            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+            self, *, model_set: Any, timeout: float,
         ) -> list[ProviderModelInfo]:
             """返回与输入无关的固定条目，证明协议只约束公开方法。"""
             assert model_set["api_key"] == "offline-key"
@@ -382,32 +382,6 @@ async def test_gemini_list_models_uses_large_sdk_pages_and_normalizes_name(
 
 
 @pytest.mark.asyncio
-async def test_gemini_lister_returns_only_one_small_page(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """清单首页模式仍通过 SDK 返回第一个 pageSize=1 的 Gemini 页面。"""
-    def handler(request: httpx.Request) -> httpx.Response:
-        """返回含下一页令牌的第一页，确保测活不会继续分页。"""
-        assert request.url.params["pageSize"] == "1"
-        return httpx.Response(
-            200,
-            json={
-                "models": [{"name": "models/gemini-one"}],
-                "nextPageToken": "not-requested",
-            },
-        )
-
-    transport = _TrackingTransport(handler)
-    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
-    result = await GeminiChatClient().list_models(
-        model_set=_entry("gemini"), timeout=2.0, first_page_only=True,
-    )
-    assert result == [ProviderModelInfo("gemini-one")]
-    assert len(transport.requests) == 1
-    assert transport.closed
-
-
-@pytest.mark.asyncio
 async def test_gemini_list_models_empty_result_is_not_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Gemini 合法空页返回空数组且独占传输正常关闭。"""
     transport = _TrackingTransport(lambda request: httpx.Response(200, json={"models": []}))
@@ -423,7 +397,7 @@ async def test_registry_dispatches_injected_lister_and_rejects_unsupported_type(
         """记录 registry 传入的模型配置与超时。"""
 
         async def list_models(
-            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+            self, *, model_set: Any, timeout: float,
         ) -> list[ProviderModelInfo]:
             """返回一个固定的注册表结果。"""
             assert model_set["model_identifier"] == "offline-model"
@@ -438,30 +412,6 @@ async def test_registry_dispatches_injected_lister_and_rejects_unsupported_type(
         await ModelClientRegistry(bedrock=FakeLister()).list_models_for_model(
             _entry("bedrock"), timeout=1.0
         )
-
-
-@pytest.mark.asyncio
-async def test_runtime_probe_reuses_registry_lister_without_exposing_models(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """测活通过 registry 选列表能力，只返回可达性状态而不返回模型清单。"""
-    calls: list[tuple[Any, float, bool]] = []
-
-    class FakeLister:
-        """提供离线列表能力供测活验证复用。"""
-
-        async def list_models(
-            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
-        ) -> list[ProviderModelInfo]:
-            """记录调用并返回一个模型。"""
-            calls.append((model_set, timeout, first_page_only))
-            return [ProviderModelInfo("hidden-model")]
-
-    monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: FakeLister())
-    result = await provider_probe.get_provider_probe("openai").check([_entry("openai")], 1.0)
-    assert result[0].status == "available"
-    assert "hidden-model" not in result[0].detail
-    assert calls and calls[0][1:] == (1.0, True)
 
 
 @pytest.mark.asyncio
@@ -661,29 +611,12 @@ def test_lister_selection_agrees_for_default_and_injected_clients(alias: str, fi
     else:
         assert type(get_model_lister(alias)) is type(get_model_lister(field))
         assert selected is injected
-        setattr(registry, field, object())
-        assert registry.get_model_lister_for_model(model) is None
-
-
-@pytest.mark.asyncio
-async def test_injected_subclass_uses_public_listing_contract() -> None:
-    """注入的派生类可以重写首页查询，不应被内置探活实现绕过。"""
-    calls: list[bool] = []
-
-    class CustomLister(openai_client.OpenAIModelLister):
-        """仅依赖公开清单契约的自定义能力。"""
-
-        async def list_models(
-            self, *, model_set: Any, timeout: float, first_page_only: bool = False,
-        ) -> list[ProviderModelInfo]:
-            """记录调用并模拟取消，确保控制异常原样传播。"""
-            calls.append(first_page_only)
-            raise asyncio.CancelledError
-
-    probe = provider_probe.get_provider_probe("openai", registry=ModelClientRegistry(openai=CustomLister()))
-    with pytest.raises(asyncio.CancelledError):
-        await probe.check([_entry("openai")], 1)
-    assert calls == [True]
+        for replacement in (object(), None):
+            setattr(registry, field, replacement)
+            assert registry.get_model_lister_for_model(model) is None
+        default = ModelClientRegistry()
+        setattr(default, field, injected)
+        assert default.get_model_lister_for_model(model) is injected
 
 
 @pytest.mark.asyncio
@@ -700,52 +633,6 @@ async def test_registry_default_lister_dispatches_all_supported_types() -> None:
             assert isinstance(selected, expected) and isinstance(selected, ModelLister)
             assert not any(hasattr(selected, attr) for attr in ("_clients", "_pools", "_locks", "_platform_info"))
     assert get_model_lister("bedrock") is None
-
-
-@pytest.mark.asyncio
-async def test_runtime_probe_maps_lister_errors_to_safe_statuses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """测活把公共列表错误映射为未验证，不泄露异常文本或模型条目。"""
-    class StatusError(Exception):
-        """携带 HTTP 状态码的离线异常。"""
-
-        status_code = 429
-
-    class GoogleStatusError(Exception):
-        """通过 code 提供状态码的供应商错误。"""
-
-        code = 501
-
-    errors: list[BaseException] = [
-        GoogleStatusError("private"),
-        LLMAPIError("private", status_code=403),
-        LLMAPIError("private"),
-        StatusError("private"),
-        RuntimeError("private"),
-    ]
-    for error in errors:
-        class FailingLister:
-            """每次调用抛出当前离线错误的列表替身。"""
-
-            async def list_models(
-                self, *, model_set: Any, timeout: float, first_page_only: bool = False,
-            ) -> list[ProviderModelInfo]:
-                """抛出外层测试指定的错误。"""
-                raise error
-
-        monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: FailingLister())
-        result = await provider_probe.get_provider_probe("openai").check([_entry("openai")], 1.0)
-        assert result[0].status == "unverified" and result[0].groups == 0
-        if getattr(error, "status_code", None) is not None:
-            assert f"HTTP {error.status_code}" in result[0].detail
-        if isinstance(error, GoogleStatusError):
-            assert "HTTP 501" in result[0].detail
-        assert "private" not in result[0].detail
-
-    monkeypatch.setattr(provider_probe.registry, "get_model_lister", lambda client_type: None)
-    with pytest.raises(LLMProviderUnavailableError):
-        provider_probe.get_provider_probe("openai")
 
 
 @pytest.mark.asyncio
@@ -834,8 +721,8 @@ async def test_gemini_probe_checks_only_one_http_response(
 
 @pytest.mark.parametrize("kind", ["openai", "responses", "anthropic", "gemini", "bedrock"])
 @pytest.mark.parametrize(("status", "body"), [
-    (200, "plain"), (201, "{}"), (204, ""), (200, "[]"),
-    *((code, "private-body") for code in (400, 401, 403, 404, 405, 429, 500, 501, 503)),
+    (200, "plain"), (201, "ready"), (201, "{}"), (204, ""), (200, "[]"),
+    *((code, "private-body") for code in (302, 400, 401, 403, 404, 405, 429, 500, 501, 503)),
 ])
 async def test_probe_only_accepts_success_status(
     monkeypatch: pytest.MonkeyPatch, kind: str, status: int, body: str,
@@ -853,29 +740,6 @@ async def test_probe_only_accepts_success_status(
     else:
         assert (result.status, result.groups) == ("unverified", 0)
         assert f"HTTP 预检失败（HTTP {status}），未验证" in result.detail
-
-
-@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic", "gemini"])
-async def test_probe_prefers_explicit_and_replaced_capabilities(kind: str) -> None:
-    """构造注入和事后替换都走公开首页接口，清空字段不恢复默认能力。"""
-    from unittest.mock import Mock
-
-    model = _entry(kind)
-    first = Mock(spec=ModelLister)
-    registry = ModelClientRegistry(**{kind: first})
-    for client in (first, Mock(spec=ModelLister)):
-        setattr(registry, kind, client)
-        probe = provider_probe.get_provider_probe(kind, registry=registry)
-        result, = await probe.check([model], 1.0)
-        client.list_models.assert_awaited_once_with(model_set=model, timeout=1.0, first_page_only=True)
-        assert result.status == "available"
-    setattr(registry, kind, None)
-    assert registry.get_model_lister_for_model(model) is None
-    with pytest.raises(LLMProviderUnavailableError):
-        provider_probe.get_provider_probe(kind, registry=registry)
-    default = ModelClientRegistry()
-    setattr(default, kind, first)
-    assert default.get_model_lister_for_model(model) is first
 
 
 @pytest.mark.parametrize("kind", ["openai", "anthropic", "bedrock"])
@@ -958,28 +822,15 @@ async def test_shared_request_resource_ownership(monkeypatch: pytest.MonkeyPatch
     assert bad_ephemeral_transport.closed and not bad_ephemeral_transport.requests
 
 
-@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic"])
-async def test_chat_first_page_rejects_http_error(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
-    """聊天兼容入口的首页模式仍要抛出非成功状态，并关闭独占传输。"""
-    owner = anthropic_client if kind == "anthropic" else openai_client
-    transport = _TrackingTransport(lambda request: httpx.Response(403, text="private"))
-    monkeypatch.setattr(owner, "build_httpx_transport", lambda *, force_ipv4: transport)
-    client = getattr(ModelClientRegistry(), kind)
-    with pytest.raises(LLMAPIError) as error:
-        await client.list_models(model_set=_entry(kind), timeout=1, first_page_only=True)
-    assert error.value.status_code == 403 and transport.closed and len(transport.requests) == 1
-
-
 def test_generation_transport_rejects_invalid_model_timeout() -> None:
     """生成侧的参数解析不应将无效超时误报成密钥或请求头错误。"""
     with pytest.raises(ValueError, match="timeout"):
         shared.extract_model_params(_entry("openai", timeout=float("nan")))
 
 
-@pytest.mark.parametrize("first", [True, False])
 @pytest.mark.parametrize("cause", ["constructor", "close", "both"])
 async def test_listing_sdk_cleanup_errors(
-    monkeypatch: pytest.MonkeyPatch, first: bool, cause: str,
+    monkeypatch: pytest.MonkeyPatch, cause: str,
 ) -> None:
     """构造失败仍释放 HTTP；请求与关闭同时失败时保留原始异常。"""
     primary = RuntimeError("sdk construction failed")
@@ -1003,7 +854,7 @@ async def test_listing_sdk_cleanup_errors(
     if cause != "close":
         monkeypatch.setattr(gemini_client.genai, "Client", fail_constructor)
     with pytest.raises(RuntimeError) as caught:
-        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=2, first_page_only=first)
+        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=2)
     assert caught.value is (close_error if cause == "close" else primary)
     assert transport.closed
 
@@ -1020,19 +871,39 @@ async def test_gemini_listing_requires_models_array(
     assert transport.closed and len(transport.requests) == 1
 
 
-async def test_invalid_sdk_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    """首页 SDK 的页面容器无效时拒绝返回清单，并关闭所有自有资源。"""
-    from types import SimpleNamespace
+@pytest.mark.parametrize("kind", ["openai", "responses", "anthropic"])
+async def test_provider_probe_ignores_registry_lister_and_maps_errors_safely(
+    monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    """清单不可用时探活仍独立执行，安全归类普通异常并传播原始取消。"""
     from unittest.mock import AsyncMock, Mock
 
-    transport = _TrackingTransport(lambda request: httpx.Response(200))
-    monkeypatch.setattr(gemini_client, "build_httpx_transport", lambda *, force_ipv4: transport)
-    fetch = AsyncMock(return_value=SimpleNamespace(page=None))
-    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(list=fetch), aclose=AsyncMock()), close=Mock())
-    monkeypatch.setattr(gemini_client.genai, "Client", Mock(return_value=sdk))
-    with pytest.raises(LLMAPIError):
-        await GeminiChatClient().list_models(model_set=_entry("gemini"), timeout=1, first_page_only=True)
-    fetch.assert_awaited_once_with(config={"page_size": 1})
-    sdk.aio.aclose.assert_awaited_once()
-    sdk.close.assert_called_once()
-    assert transport.closed
+    from src.kernel.llm.model_client import registry
+
+    class GoogleError(Exception):
+        """模拟只提供 code 的供应商异常。"""
+
+        code = 501
+
+    lookup = Mock(return_value=None)
+    monkeypatch.setattr(registry, "get_model_lister", lookup)
+    cancel = asyncio.CancelledError()
+    request = AsyncMock(side_effect=[
+        201, LLMAPIError("private", status_code=403), GoogleError("private"),
+        RuntimeError("private"), TimeoutError("private"), cancel,
+    ])
+    adapter = anthropic_client.AnthropicModelLister if kind == "anthropic" else openai_client.OpenAIModelLister
+    monkeypatch.setattr(adapter, "probe_models", request)
+    probe = provider_probe.get_provider_probe(kind)
+    model = _entry(kind)
+    success, *failures = await probe.check([model] * 5, 1.0)
+    assert (success.status, success.groups, success.detail) == ("available", 1, "HTTP 201（非生成检查）")
+    for result, reason in zip(failures, ("HTTP 403", "HTTP 501", "RuntimeError", "TimeoutError"), strict=True):
+        assert (result.status, result.groups) == ("unverified", 0)
+        assert reason in result.detail and "private" not in result.detail
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await probe.check([model], 1.0)
+    assert caught.value is cancel
+    request.assert_awaited_with(model_set=model, timeout=1.0)
+    assert request.await_count == 6
+    lookup.assert_not_called()

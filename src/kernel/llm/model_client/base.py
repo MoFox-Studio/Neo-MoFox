@@ -23,14 +23,13 @@ class ModelLister(Protocol):
     """可选能力：列出供应商当前可用的模型。"""
 
     async def list_models(
-        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        self, *, model_set: Any, timeout: float,
     ) -> list[ProviderModelInfo]:
         """用独占临时资源列举模型；全部页面共用同一个秒级预算。
 
         Args:
             model_set: 单个模型或供应商默认条目的传输配置，包含端点和凭据等信息。
             timeout: 调用方提供的整次查询预算，单位为秒。
-            first_page_only: 仅读取首页，用于低成本的供应商可达性检查。
         """
         ...
 

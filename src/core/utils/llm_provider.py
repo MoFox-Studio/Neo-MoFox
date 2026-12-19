@@ -45,7 +45,7 @@ async def list_provider_models(
     if lister is None:
         raise LLMProviderUnavailableError("当前供应商不支持模型列表能力")
     entry = _build_provider_entry(provider, key=provider.get_api_key(), trust_env=trust_env)
-    return await lister.list_models(model_set=entry, timeout=timeout, first_page_only=False)
+    return await lister.list_models(model_set=entry, timeout=timeout)
 
 
 async def preflight_provider(

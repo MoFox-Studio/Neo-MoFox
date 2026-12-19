@@ -373,16 +373,15 @@ class AnthropicModelLister:
         return status
 
     async def list_models(
-        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        self, *, model_set: Any, timeout: float,
     ) -> list[ProviderModelInfo]:
-        """获取完整分页，或复用探活请求验证首页的成功状态。"""
-        status, models = await self._request_models(model_set, timeout, probe_only=first_page_only)
-        self._check_status(status)
+        """逐页校验并返回完整清单，任何一页失败都向调用方抛错。"""
+        _, models = await self._request_models(model_set, timeout, probe_only=False)
         return models
 
     @staticmethod
     def _check_status(status: int) -> None:
-        """将完整清单和首页模式的非成功状态转换为统一 API 错误。"""
+        """将清单任意一页的非成功状态转换为统一 API 错误。"""
         if not 200 <= status < 300:
             raise LLMAPIError(
                 f"Anthropic model listing failed with HTTP {status}", status_code=status,
@@ -520,14 +519,12 @@ class AnthropicChatClient:
         *,
         model_set: Any,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """用独占 HTTP 客户端列出 Anthropic ``/models`` 的完整分页。
 
         Args:
             model_set: 单个模型的传输配置，读取凭据、端点与 HTTP 选项。
             timeout: 整次清单查询的秒级预算，会与模型配置取较小值。
-            first_page_only: 仅获取首页，用于供应商可达性检查。
 
         Returns:
             按远端分页顺序排列的统一模型条目；合法空列表返回空数组。
@@ -538,9 +535,7 @@ class AnthropicChatClient:
             LLMAPIError: 远端返回非成功状态或非法分页响应。
             TimeoutError: 全部页面共用的查询预算耗尽。
         """
-        return await AnthropicModelLister().list_models(
-            model_set=model_set, timeout=timeout, first_page_only=first_page_only,
-        )
+        return await AnthropicModelLister().list_models(model_set=model_set, timeout=timeout)
 
     async def create(
         self,

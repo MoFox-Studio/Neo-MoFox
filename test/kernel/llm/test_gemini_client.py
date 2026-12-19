@@ -66,32 +66,31 @@ async def test_gemini_chat_list_models_delegates_to_stateless_lister(
     """聊天客户端只委托无状态 lister，并把借用 transport 传给它。"""
     from src.kernel.llm.model_client import gemini_client
 
-    calls: list[tuple[object, float, bool, object]] = []
+    calls: list[tuple[object, float, gemini_client.GeminiModelLister]] = []
 
     async def fake_list(
-        lister: object,
+        lister: gemini_client.GeminiModelLister,
         snapshot: object,
         *,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[object]:
         """记录快照调用，验证委托不创建生成池状态。"""
-        calls.append((snapshot, timeout, first_page_only, lister))
+        calls.append((snapshot, timeout, lister))
         return ["listed"]
 
     monkeypatch.setattr(gemini_client.GeminiModelLister, "_list_models_from_snapshot", fake_list)
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"models": []}))
     client = GeminiChatClient(transport=transport)
-    result = await client.list_models(model_set=model(), timeout=1.5, first_page_only=True)
+    result = await client.list_models(model_set=model(), timeout=1.5)
     assert result == ["listed"]
-    assert len(calls) == 1 and calls[0][1:3] == (1.5, True)
-    assert calls[0][3]._transport is transport
+    assert len(calls) == 1 and calls[0][1] == 1.5
+    assert calls[0][2]._transport is transport
     assert not client._pools
 
 
 @pytest.mark.asyncio
 async def test_gemini_lister_preserves_borrowed_transport_and_page_sizes() -> None:
-    """无状态 lister 使用借用 transport，并区分首页与完整清单页大小。"""
+    """完整清单翻页始终使用大页，且不关闭借用的传输。"""
     from src.kernel.llm.model_client.gemini_client import GeminiModelLister
 
     requests: list[httpx.Request] = []
@@ -106,17 +105,25 @@ async def test_gemini_lister_preserves_borrowed_transport_and_page_sizes() -> No
             )
         return httpx.Response(200, json={"models": [{"name": "models/two"}], "nextPageToken": ""})
 
-    transport = httpx.MockTransport(handler)
+    class BorrowedTransport(httpx.MockTransport):
+        """记录调用方传输是否被清单错误关闭。"""
+
+        closed = False
+
+        async def aclose(self) -> None:
+            """标记关闭并回收底层资源。"""
+            self.closed = True
+            await super().aclose()
+
+    transport = BorrowedTransport(handler)
     lister = GeminiModelLister(transport=transport)
-    assert [item.model_id for item in await lister.list_models(
-        model_set=model(), timeout=2.0, first_page_only=True,
-    )] == ["one"]
-    assert requests[-1].url.params["pageSize"] == "1"
     assert [item.model_id for item in await lister.list_models(
         model_set=model(), timeout=2.0,
     )] == ["one", "two"]
-    assert requests[-2].url.params["pageSize"] == "100"
-    assert requests[-1].url.params["pageToken"] == "next"
+    assert [request.url.params["pageSize"] for request in requests] == ["100", "100"]
+    assert [request.url.params.get("pageToken") for request in requests] == [None, "next"]
+    assert not transport.closed
+    await transport.aclose()
 
 
 @pytest.mark.asyncio

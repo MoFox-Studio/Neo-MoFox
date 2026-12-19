@@ -628,14 +628,10 @@ class OpenAIModelLister:
         return status
 
     async def list_models(
-        self, *, model_set: Any, timeout: float, first_page_only: bool = False,
+        self, *, model_set: Any, timeout: float,
     ) -> list[ProviderModelInfo]:
-        """完整遍历模型页；首页模式复用探活请求，非 2xx 仍然抛错。"""
-        status, models = await self._request_models(model_set, timeout, probe_only=first_page_only)
-        if not 200 <= status < 300:
-            raise LLMAPIError(
-                f"OpenAI model listing failed with HTTP {status}", status_code=status,
-            )
+        """逐页校验并返回完整清单，任何一页失败都向调用方抛错。"""
+        _, models = await self._request_models(model_set, timeout, probe_only=False)
         return models
 
     async def _request_models(
@@ -879,14 +875,12 @@ class OpenAIChatClient:
         *,
         model_set: Any,
         timeout: float,
-        first_page_only: bool = False,
     ) -> list[ProviderModelInfo]:
         """用独占 OpenAI SDK 客户端完整列出当前模型。
 
         Args:
             model_set: 单个模型的传输配置，读取凭据、端点与 HTTP 覆盖项。
             timeout: 整次清单查询的秒级预算，会与模型配置取较小值。
-            first_page_only: 仅获取首页，用于供应商可达性检查。
 
         Returns:
             按 SDK 分页顺序排列的统一模型条目；合法空页返回空列表。
@@ -897,9 +891,7 @@ class OpenAIChatClient:
             TimeoutError: 全部页面共用的查询预算耗尽。
             Exception: OpenAI SDK 或底层 HTTP 请求失败。
         """
-        return await OpenAIModelLister().list_models(
-            model_set=model_set, timeout=timeout, first_page_only=first_page_only,
-        )
+        return await OpenAIModelLister().list_models(model_set=model_set, timeout=timeout)
 
     # ------------------------------------------------------------------
     # 公开接口

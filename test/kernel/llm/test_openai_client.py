@@ -1999,24 +1999,6 @@ class TestCreateRerank:
             )
 
 
-@pytest.mark.parametrize("responses", [False, True])
-@pytest.mark.parametrize("status", [200, 204])
-async def test_listing_first_page_accepts_success_without_json(
-    monkeypatch: pytest.MonkeyPatch, responses: bool, status: int,
-) -> None:
-    """首页探活只检查成功状态，兼容 Responses 和空响应。"""
-    from src.kernel.llm.model_client import openai_client
-    from src.kernel.llm.model_client.responses_client import OpenAIResponsesClient
-
-    transport = httpx.MockTransport(Mock(return_value=httpx.Response(status, text="ready")))
-    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
-    client = OpenAIResponsesClient() if responses else openai_client.OpenAIChatClient()
-    assert await client.list_models(
-        model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
-        timeout=1.0, first_page_only=True,
-    ) == []
-
-
 @pytest.mark.parametrize("status", [201, 204, 401, 429, 503])
 async def test_openai_lister_probe_preserves_http_status(
     monkeypatch: pytest.MonkeyPatch, status: int,
@@ -2194,4 +2176,3 @@ async def test_openai_owned_http_client_closes_when_sdk_close_fails(
             timeout=1.0,
         )
     assert len(clients) == 1 and clients[0].is_closed
-
