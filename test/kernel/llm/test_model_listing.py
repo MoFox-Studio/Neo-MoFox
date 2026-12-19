@@ -852,6 +852,7 @@ async def test_probe_only_accepts_success_status(
         assert f"HTTP {status}（非生成检查）" in result.detail
     else:
         assert (result.status, result.groups) == ("unverified", 0)
+        assert f"HTTP 预检失败（HTTP {status}），未验证" in result.detail
 
 
 @pytest.mark.parametrize("kind", ["openai", "responses", "anthropic", "gemini"])
@@ -942,6 +943,19 @@ async def test_shared_request_resource_ownership(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(ValueError, match="invalid client options"):
         await shared.request_models_http(url, "key", 1, False, False, transport=unused)
     assert unused.closed and not unused.requests
+
+    bad_timeout_transport = _TrackingTransport(lambda request: httpx.Response(200))
+    with pytest.raises(ValueError, match="timeout"):
+        await shared.request_models_http(url, "key", True, False, False, transport=bad_timeout_transport)
+    assert bad_timeout_transport.closed and not bad_timeout_transport.requests
+
+    bad_ephemeral_transport = _TrackingTransport(lambda request: httpx.Response(200))
+    with pytest.raises(ValueError, match="timeout"):
+        async with shared.ephemeral_httpx_client(
+            timeout=0.0, trust_env=False, force_ipv4=False, transport=bad_ephemeral_transport,
+        ):
+            pytest.fail("不应进入上下文")
+    assert bad_ephemeral_transport.closed and not bad_ephemeral_transport.requests
 
 
 @pytest.mark.parametrize("kind", ["openai", "responses", "anthropic"])

@@ -7,11 +7,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
+from src.core.config.model_config import (
+    APIProviderSection,
+    ModelConfig,
+    ModelInfoSection,
+)
 from src.kernel.llm.exceptions import LLMProviderUnavailableError
 from src.kernel.llm.model_client import ProviderModelInfo
+from src.kernel.llm.model_client.provider_probe import (
+    ProviderProbeResult,
+    get_provider_probe,
+)
 from src.kernel.llm.model_client.registry import get_model_lister
-from src.kernel.llm.model_client.provider_probe import ProviderProbeResult, get_provider_probe
 
 
 def _build_provider_entry(provider: APIProviderSection, *, key: str, trust_env: bool) -> dict[str, Any]:

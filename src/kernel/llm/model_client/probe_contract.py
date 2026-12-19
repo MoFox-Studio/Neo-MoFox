@@ -21,6 +21,13 @@ class ProviderProbeResult:
     group_index: int | None = None
 
 
+def probe_http_status(status: int) -> ProviderProbeResult:
+    """将探活收到的原始 HTTP 状态统一映射为二元安全结果。"""
+    if 200 <= status < 300:
+        return ProviderProbeResult("available", f"HTTP {status}（非生成检查）", groups=1)
+    return ProviderProbeResult("unverified", f"HTTP 预检失败（HTTP {status}），未验证")
+
+
 def probe_failure(error: Exception) -> ProviderProbeResult:
     """仅保留供应商的 HTTP 状态或异常类型，不转述请求地址、密钥或响应体。"""
     status = getattr(error, "status_code", None)

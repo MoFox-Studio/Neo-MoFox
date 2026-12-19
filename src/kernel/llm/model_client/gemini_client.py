@@ -26,10 +26,10 @@ from ..exceptions import LLMAPIError, LLMConfigurationError
 from ..payload import LLMPayload, LLMUsable
 from .base import ModelClientResult, ProviderModelInfo, StreamEvent
 from .gemini_codec import (
+    GeminiTransportSnapshot,
     decode_response,
     encode_payloads,
     gemini_options,
-    GeminiTransportSnapshot,
     resolve_gemini_transport,
     target_identity,
 )
@@ -39,12 +39,73 @@ from .shared import (
     extract_model_transport_params,
     log_provider_request_body,
     validate_list_models_request,
+    validate_probe_timeout,
 )
 
 _ResultT = TypeVar("_ResultT")
 
 _MODEL_LIST_PROBE_PAGE_SIZE = 1
 _MODEL_LIST_FULL_PAGE_SIZE = 100
+
+
+def _build_gemini_sdk_client(
+    snapshot: GeminiTransportSnapshot, timeout: float, http: httpx.AsyncClient,
+) -> genai.Client:
+    """用共享冻结传输快照构造独占异步 ``genai.Client``。"""
+    return genai.Client(
+        vertexai=False,
+        api_key=snapshot.key,
+        http_options=types.HttpOptions(
+            base_url=snapshot.root,
+            api_version=snapshot.version,
+            httpx_async_client=http,
+            headers=dict(snapshot.headers),
+            timeout=max(1, int(timeout * 1000)),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+
+
+def _build_gemini_http_client(
+    snapshot: GeminiTransportSnapshot,
+    timeout: float,
+    *,
+    borrowed_transport: httpx.AsyncBaseTransport | None = None,
+    event_hooks: dict[str, list[Any]] | None = None,
+) -> httpx.AsyncClient:
+    """按传输快照构造独占 HTTP 客户端，不接管外部借用传输。"""
+    kwargs: dict[str, Any] = {
+        "timeout": build_httpx_timeout(timeout),
+        "trust_env": snapshot.trust_env,
+        "transport": (
+            _BorrowedTransport(borrowed_transport)
+            if borrowed_transport is not None
+            else build_httpx_transport(force_ipv4=snapshot.force_ipv4)
+        ),
+        "follow_redirects": False,
+    }
+    if event_hooks is not None:
+        kwargs["event_hooks"] = event_hooks
+    return httpx.AsyncClient(**kwargs)
+
+
+async def _close_gemini_ephemeral_resources(
+    lease: _ClientLease | None,
+    http: httpx.AsyncClient,
+    primary_error: BaseException | None,
+    *,
+    note: str,
+) -> None:
+    """关闭独占 SDK/HTTP 租约或回退 HTTP 客户端，清理出错时保留主异常。"""
+    try:
+        if lease is None:
+            await http.aclose()
+        else:
+            await lease.close()
+    except Exception:
+        if primary_error is None:
+            raise
+        primary_error.add_note(note)
 
 
 async def _await_sdk(operation: Awaitable[_ResultT]) -> _ResultT:
@@ -369,28 +430,6 @@ class GeminiModelLister:
         """保存可选借用传输；清单操作本身每次创建并关闭临时 HTTP。"""
         self._transport = transport
 
-    def _build_http(
-        self,
-        snapshot: GeminiTransportSnapshot,
-        timeout: float,
-        *,
-        event_hooks: dict[str, list[Any]] | None = None,
-    ) -> httpx.AsyncClient:
-        """按快照创建独占 HTTP 客户端，不接管借用传输。"""
-        kwargs: dict[str, Any] = {
-            "timeout": build_httpx_timeout(timeout),
-            "trust_env": snapshot.trust_env,
-            "transport": (
-                _BorrowedTransport(self._transport)
-                if self._transport is not None
-                else build_httpx_transport(force_ipv4=snapshot.force_ipv4)
-            ),
-            "follow_redirects": False,
-        }
-        if event_hooks is not None:
-            kwargs["event_hooks"] = event_hooks
-        return httpx.AsyncClient(**kwargs)
-
     async def list_models(
         self,
         *,
@@ -424,26 +463,19 @@ class GeminiModelLister:
         self, snapshot: GeminiTransportSnapshot, timeout: float,
     ) -> list[ProviderModelInfo]:
         """通过 SDK 读取 ``page_size=1`` 首页并关闭临时 SDK/HTTP 资源。"""
-        http = self._build_http(snapshot, timeout)
+        http = _build_gemini_http_client(
+            snapshot, timeout, borrowed_transport=self._transport,
+        )
         lease: _ClientLease | None = None
         primary_error: BaseException | None = None
         try:
             try:
-                sdk = genai.Client(
-                    vertexai=False,
-                    api_key=snapshot.key,
-                    http_options=types.HttpOptions(
-                        base_url=snapshot.root,
-                        api_version=snapshot.version,
-                        httpx_async_client=http,
-                        headers=dict(snapshot.headers),
-                        timeout=max(1, int(timeout * 1000)),
-                        retry_options=types.HttpRetryOptions(attempts=1),
-                    ),
-                )
+                sdk = _build_gemini_sdk_client(snapshot, timeout, http)
                 lease = _ClientLease(sdk, http)
                 async with asyncio.timeout(timeout):
-                    pager = await sdk.aio.models.list(config={"page_size": 1})
+                    pager = await sdk.aio.models.list(
+                        config={"page_size": _MODEL_LIST_PROBE_PAGE_SIZE},
+                    )
                     page = getattr(pager, "page", None)
                     if not isinstance(page, list):
                         raise LLMAPIError("Gemini model listing returned an invalid first page")
@@ -456,15 +488,10 @@ class GeminiModelLister:
                 primary_error = primary
                 raise
         finally:
-            try:
-                if lease is None:
-                    await http.aclose()
-                else:
-                    await lease.close()
-            except Exception:
-                if primary_error is None:
-                    raise
-                primary_error.add_note("Gemini 首页清单资源清理也发生错误；主异常保持不变。")
+            await _close_gemini_ephemeral_resources(
+                lease, http, primary_error,
+                note="Gemini 首页清单资源清理也发生错误；主异常保持不变。",
+            )
 
     async def _list_full_pages_from_sdk(
         self, snapshot: GeminiTransportSnapshot, timeout: float,
@@ -496,26 +523,17 @@ class GeminiModelLister:
             if next_token is not None and next_token != "":
                 advance_pagination_cursor(next_token, seen_tokens)
 
-        http = self._build_http(
-            snapshot, timeout, event_hooks={"response": [capture_full_page]},
+        http = _build_gemini_http_client(
+            snapshot, timeout,
+            borrowed_transport=self._transport,
+            event_hooks={"response": [capture_full_page]},
         )
         token = _response_owner.set(owner)
         lease: _ClientLease | None = None
         primary_error: BaseException | None = None
         try:
             try:
-                sdk = genai.Client(
-                    vertexai=False,
-                    api_key=snapshot.key,
-                    http_options=types.HttpOptions(
-                        base_url=snapshot.root,
-                        api_version=snapshot.version,
-                        httpx_async_client=http,
-                        headers=dict(snapshot.headers),
-                        timeout=max(1, int(timeout * 1000)),
-                        retry_options=types.HttpRetryOptions(attempts=1),
-                    ),
-                )
+                sdk = _build_gemini_sdk_client(snapshot, timeout, http)
                 lease = _ClientLease(sdk, http)
                 models: list[ProviderModelInfo] = []
                 async with asyncio.timeout(timeout):
@@ -536,15 +554,10 @@ class GeminiModelLister:
             raise
         finally:
             _response_owner.reset(token)
-            try:
-                if lease is None:
-                    await http.aclose()
-                else:
-                    await lease.close()
-            except Exception:
-                if primary_error is None:
-                    raise
-                primary_error.add_note("Gemini 完整清单资源清理也发生错误；主异常保持不变。")
+            await _close_gemini_ephemeral_resources(
+                lease, http, primary_error,
+                note="Gemini 完整清单资源清理也发生错误；主异常保持不变。",
+            )
 
 
 class GeminiChatClient:
@@ -939,39 +952,25 @@ class GeminiProviderProbe:
         self, snapshot: GeminiTransportSnapshot, timeout: float,
     ) -> int:
         """通过同一 HTTP 客户端执行只看状态码的独占 Gemini 探测。"""
-        effective_timeout = min(float(timeout), snapshot.timeout)
+        effective_timeout = min(validate_probe_timeout(timeout), snapshot.timeout)
         owner = _ResponseOwner()
-        http = httpx.AsyncClient(
-            timeout=build_httpx_timeout(effective_timeout),
-            trust_env=snapshot.trust_env,
-            transport=build_httpx_transport(force_ipv4=snapshot.force_ipv4),
-            follow_redirects=False,
-            event_hooks={"response": [_capture_response]},
+        http = _build_gemini_http_client(
+            snapshot, effective_timeout, event_hooks={"response": [_capture_response]},
         )
         token = _response_owner.set(owner)
         lease: _ClientLease | None = None
         primary_error: BaseException | None = None
         try:
             try:
-                sdk = genai.Client(
-                    vertexai=False,
-                    api_key=snapshot.key,
-                    http_options=types.HttpOptions(
-                        base_url=snapshot.root,
-                        api_version=snapshot.version,
-                        httpx_async_client=http,
-                        headers=dict(snapshot.headers),
-                        timeout=max(1, int(effective_timeout * 1000)),
-                        retry_options=types.HttpRetryOptions(attempts=1),
-                    ),
-                )
+                sdk = _build_gemini_sdk_client(snapshot, effective_timeout, http)
                 lease = _ClientLease(sdk, http)
                 headers = dict(snapshot.headers)
                 headers["x-goog-api-key"] = snapshot.key
                 url = f"{snapshot.root.rstrip('/')}/{snapshot.version}/models"
                 async with asyncio.timeout(effective_timeout):
                     request = http.build_request(
-                        "GET", url, headers=headers, params={"pageSize": 1},
+                        "GET", url, headers=headers,
+                        params={"pageSize": _MODEL_LIST_PROBE_PAGE_SIZE},
                     )
                     response = await http.send(request, stream=True)
                     await response.aread()
@@ -990,15 +989,10 @@ class GeminiProviderProbe:
             raise
         finally:
             _response_owner.reset(token)
-            try:
-                if lease is None:
-                    await http.aclose()
-                else:
-                    await lease.close()
-            except Exception:
-                if primary_error is None:
-                    raise
-                primary_error.add_note("Gemini 探测资源清理也发生错误；主异常保持不变。")
+            await _close_gemini_ephemeral_resources(
+                lease, http, primary_error,
+                note="Gemini 探测资源清理也发生错误；主异常保持不变。",
+            )
 
     async def _check_group(
         self, snapshot: GeminiTransportSnapshot, timeout: float,
@@ -1019,8 +1013,7 @@ class GeminiProviderProbe:
         scope = "仅 provider 默认配置，未覆盖模型；" if provider_only else ""
         for entry_index, entry in enumerate(entries, 1):
             try:
-                if not math.isfinite(timeout) or timeout <= 0:
-                    raise ValueError("invalid probe timeout")
+                validate_probe_timeout(timeout)
                 snapshot = resolve_gemini_transport(entry)
                 groups[snapshot] = groups.get(snapshot, 0) + 1
             except Exception as error:

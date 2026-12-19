@@ -152,3 +152,20 @@ async def test_gemini_lister_rejects_invalid_later_pages_and_tokens(
     with pytest.raises(LLMAPIError):
         await lister.list_models(model_set=model(), timeout=2.0)
     assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_gemini_probe_rejects_bool_timeout_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gemini 探活与其他协议一致拒绝布尔 timeout，不发起网络请求。"""
+    from src.kernel.llm.model_client import gemini_client
+
+    def forbidden(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
+        """保证非法超时在创建传输前就被归为未验证。"""
+        pytest.fail("布尔 timeout 不应创建传输")
+
+    monkeypatch.setattr(gemini_client, "build_httpx_transport", forbidden)
+    result, = await gemini_client.GeminiProviderProbe().check([model()], True)
+    assert result.status == "unverified" and result.groups == 0
+    assert "ValueError" in result.detail

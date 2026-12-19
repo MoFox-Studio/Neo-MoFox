@@ -7,8 +7,13 @@ from typing import Any
 from ..exceptions import LLMProviderUnavailableError
 from . import gemini_client, registry, shared
 from .base import ModelLister
-from .probe_contract import ProviderProbe, ProviderProbeResult, probe_failure
-from .registry import ModelClientRegistry, _CLIENT_SPECS, resolve_client_type
+from .probe_contract import (
+    ProviderProbe,
+    ProviderProbeResult,
+    probe_failure,
+    probe_http_status,
+)
+from .registry import _CLIENT_SPECS, ModelClientRegistry, resolve_client_type
 
 
 class _ModelsProbe:
@@ -34,14 +39,13 @@ class _ModelsProbe:
         else:
             await self._lister.list_models(model_set=entry, timeout=timeout, first_page_only=True)
             return ProviderProbeResult("available", "模型列表首页检查成功（非生成检查）", groups=1)
-        if not 200 <= status < 300:
-            return ProviderProbeResult("unverified", f"HTTP {status}（非生成检查），未验证")
-        return ProviderProbeResult("available", f"HTTP {status}（非生成检查）", groups=1)
+        return probe_http_status(status)
 
     async def check(
         self, entries: list[dict[str, Any]], timeout: float, *, provider_only: bool = False,
     ) -> list[ProviderProbeResult]:
         """逐项隔离普通错误，控制异常由调用方处理。"""
+        del provider_only
         results: list[ProviderProbeResult] = []
         for entry in entries:
             try:
@@ -56,8 +60,7 @@ def _select_probe(client_type: object, clients: ModelClientRegistry | None) -> P
     spec = _CLIENT_SPECS[resolve_client_type(client_type)]
     if spec.probe == "http":
         return _ModelsProbe(None)
-    source = registry if clients is None else clients
-    lister = source.get_model_lister(client_type)
+    lister = registry.get_model_lister(client_type) if clients is None else clients.get_model_lister(client_type)
     if lister is None:
         raise LLMProviderUnavailableError("已识别的 client_type 未注册模型列表能力")
     if type(lister) is spec.lister_factory:

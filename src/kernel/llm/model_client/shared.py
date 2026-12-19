@@ -12,10 +12,11 @@ import inspect
 import math
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+
 from src.kernel.llm.payload.tooling import LLMUsable
 from src.kernel.network import build_httpx_transport
 
@@ -38,6 +39,11 @@ def _positive_timeout(value: Any, *, label: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{label} must be a positive finite number")
     return float(value)
+
+
+def validate_probe_timeout(timeout: float) -> float:
+    """校验探活秒级超时为非布尔正有限数。"""
+    return _positive_timeout(timeout, label="model listing timeout")
 
 
 def validate_list_models_request(
@@ -92,8 +98,8 @@ def build_provider_model_info(
         try:
             parsed = datetime.fromisoformat(created.replace("Z", "+00:00"))
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            created_at = int(parsed.astimezone(timezone.utc).timestamp())
+                parsed = parsed.replace(tzinfo=UTC)
+            created_at = int(parsed.astimezone(UTC).timestamp())
         except (ValueError, OverflowError, OSError):
             pass
     display_name = field("display_name")
@@ -114,27 +120,29 @@ async def ephemeral_httpx_client(
     event_hooks: Mapping[str, list[Any]] | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     """借用外部客户端或创建并回收独占客户端，支持传输与事件钩子注入。"""
-    timeout = _positive_timeout(timeout, label="model timeout")
     if client is not None:
+        _positive_timeout(timeout, label="model timeout")
         yield client
         return
-    if transport is None:
-        transport = build_httpx_transport(force_ipv4=force_ipv4)
-    kwargs: dict[str, Any] = {
-        "timeout": build_httpx_timeout(timeout), "trust_env": trust_env,
-        "follow_redirects": False, "transport": transport,
-    }
-    if event_hooks is not None:
-        kwargs["event_hooks"] = dict(event_hooks)
     owned_client: httpx.AsyncClient | None = None
+    owned_transport = transport
     try:
+        validated_timeout = _positive_timeout(timeout, label="model timeout")
+        if owned_transport is None:
+            owned_transport = build_httpx_transport(force_ipv4=force_ipv4)
+        kwargs: dict[str, Any] = {
+            "timeout": build_httpx_timeout(validated_timeout), "trust_env": trust_env,
+            "follow_redirects": False, "transport": owned_transport,
+        }
+        if event_hooks is not None:
+            kwargs["event_hooks"] = dict(event_hooks)
         owned_client = httpx.AsyncClient(**kwargs)
         yield owned_client
     finally:
         if owned_client is not None:
             await owned_client.aclose()
-        elif transport is not None:
-            await transport.aclose()
+        elif owned_transport is not None:
+            await owned_transport.aclose()
 
 
 async def request_models_http(
@@ -153,14 +161,19 @@ async def request_models_http(
     显式允许匿名时移除 Authorization；指定认证头使用原始 key，否则使用 Bearer。
     ``parse_json=False`` 完全跳过正文解析，适用于只需真实状态的探活。
     """
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise ValueError("model.base_url cannot be empty")
-    url = httpx.URL(base_url)
-    if url.scheme not in {"http", "https"} or not url.host:
-        raise ValueError("model.base_url must be an absolute HTTP URL")
-    timeout = _positive_timeout(timeout, label="model timeout")
-    if not api_key and not allow_empty_api_key:
-        raise ValueError("model.api_key cannot be empty")
+    try:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError("model.base_url cannot be empty")
+        url = httpx.URL(base_url)
+        if url.scheme not in {"http", "https"} or not url.host:
+            raise ValueError("model.base_url must be an absolute HTTP URL")
+        validated_timeout = _positive_timeout(timeout, label="model timeout")
+        if not api_key and not allow_empty_api_key:
+            raise ValueError("model.api_key cannot be empty")
+    except BaseException:
+        if client is None and transport is not None:
+            await transport.aclose()
+        raise
     request_headers = httpx.Headers(headers or {})
     if api_key:
         request_headers[api_key_header] = (
@@ -173,7 +186,7 @@ async def request_models_http(
         """借用客户端完成一次请求，并保留正文解析错误供完整清单判断。"""
         request = http_client.build_request(
             "GET", base_url.rstrip("/") + "/models", headers=request_headers,
-            params=dict(query or {}), timeout=build_httpx_timeout(timeout),
+            params=dict(query or {}), timeout=build_httpx_timeout(validated_timeout),
         )
         if not api_key:
             request.headers.pop("Authorization", None)
@@ -190,7 +203,7 @@ async def request_models_http(
             await response.aclose()
 
     async with ephemeral_httpx_client(
-        timeout=timeout, trust_env=trust_env, force_ipv4=force_ipv4,
+        timeout=validated_timeout, trust_env=trust_env, force_ipv4=force_ipv4,
         client=client, transport=transport, event_hooks=event_hooks,
     ) as owned_client:
         return await perform(owned_client)
