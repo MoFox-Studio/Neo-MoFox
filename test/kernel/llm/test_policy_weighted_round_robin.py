@@ -15,11 +15,14 @@ from pathlib import Path
 import threading
 
 import pytest
+from pydantic import ValidationError
 
 from src.kernel.llm.policy import (
     LoadBalancedPolicy,
+    LoadBalancedPolicyParams,
     RoundRobinPolicy,
     WeightedRoundRobinPolicy,
+    WeightedRoundRobinPolicyParams,
     create_default_policy,
     create_policy,
     resolve_policy,
@@ -100,7 +103,11 @@ def test_weighted_smooth_5_2_ratio() -> None:
 
 def test_weighted_smooth_via_config_name() -> None:
     """构造参数 weights 按 _config_name 命中，分布正确。"""
-    pol = WeightedRoundRobinPolicy(weights={"test/model-a": 2, "test/model-b": 1})
+    pol = WeightedRoundRobinPolicy(
+        WeightedRoundRobinPolicyParams(
+            weights={"test/model-a": 2, "test/model-b": 1}
+        )
+    )
     ms = [
         {"model_identifier": "a", "_config_name": "test/model-a", "max_retry": 0, "retry_interval": 0},
         {"model_identifier": "b", "_config_name": "test/model-b", "max_retry": 0, "retry_interval": 0},
@@ -204,7 +211,9 @@ def test_weighted_switch_prefers_untried_model() -> None:
     回归场景（qingfeng 意见）：首选高权重模型失败后，即使加权序列上
     仍是该模型（权重占优），也应切换到未试过的低权重模型。
     """
-    pol = WeightedRoundRobinPolicy(weights={"a": 10, "b": 1})
+    pol = WeightedRoundRobinPolicy(
+        WeightedRoundRobinPolicyParams(weights={"a": 10, "b": 1})
+    )
     ms = [
         {"model_identifier": "a", "_config_name": "a", "max_retry": 0, "retry_interval": 0},
         {"model_identifier": "b", "_config_name": "b", "max_retry": 0, "retry_interval": 0},
@@ -228,7 +237,9 @@ def test_weighted_switch_visits_every_model_once_three_models() -> None:
     _tried_indices，第二轮会反复选中 b（untried 仍是 [b, c]），c 的
     独立尝试额度被抢占。
     """
-    pol = WeightedRoundRobinPolicy(weights={"a": 10, "b": 5, "c": 1})
+    pol = WeightedRoundRobinPolicy(
+        WeightedRoundRobinPolicyParams(weights={"a": 10, "b": 5, "c": 1})
+    )
     ms = [
         {"model_identifier": "a", "_config_name": "a", "max_retry": 0, "retry_interval": 0},
         {"model_identifier": "b", "_config_name": "b", "max_retry": 0, "retry_interval": 0},
@@ -266,7 +277,9 @@ def test_weighted_retries_same_model_before_switch() -> None:
 
 def test_weighted_weight_does_not_inflate_attempts() -> None:
     """权重不影响最大尝试次数（高权重模型 max_retry=0 仍为 2 次尝试）。"""
-    pol = WeightedRoundRobinPolicy(weights={"a": 100, "b": 1})
+    pol = WeightedRoundRobinPolicy(
+        WeightedRoundRobinPolicyParams(weights={"a": 100, "b": 1})
+    )
     ms = [
         {"model_identifier": "a", "_config_name": "a", "max_retry": 0, "retry_interval": 0},
         {"model_identifier": "b", "_config_name": "b", "max_retry": 0, "retry_interval": 0},
@@ -334,31 +347,37 @@ def test_weighted_concurrent_distribution() -> None:
 
 
 # ==============================================================================
-# WeightedRoundRobinPolicy：构造函数参数校验（fail-fast）
+# WeightedRoundRobinPolicy：参数模型校验（fail-fast）
 # ==============================================================================
 
 
-def test_policy_validates_weights_in_constructor() -> None:
-    """策略构造函数自校验 weights（校验归策略所有）。"""
-    with pytest.raises(ValueError, match="必须是字典"):
-        WeightedRoundRobinPolicy(weights="bad")
-    with pytest.raises(ValueError, match="必须是正整数"):
-        WeightedRoundRobinPolicy(weights={"a": 0})
-    with pytest.raises(ValueError, match="必须是正整数"):
-        WeightedRoundRobinPolicy(weights={"a": True})
-    with pytest.raises(ValueError, match="必须是正整数"):
-        WeightedRoundRobinPolicy(weights={"a": -1})
+def test_policy_validates_weights_via_params_model() -> None:
+    """策略参数由 Pydantic 模型校验（fail-fast）。"""
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights="bad")
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights={"a": 0})
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights={"a": True})
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights={"a": "2"})
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights={"a": 1.0})
+    with pytest.raises(ValidationError):
+        WeightedRoundRobinPolicyParams(weights={"a": -1})
     with pytest.raises(ValueError, match="没有任何模型配置名命中"):
-        WeightedRoundRobinPolicy(weights={"ghost": 2}).new_session(
+        WeightedRoundRobinPolicy(
+            WeightedRoundRobinPolicyParams(weights={"ghost": 2})
+        ).new_session(
             model_set=[{"model_identifier": "a", "_config_name": "a"}],
             request_name="x",
         )
 
 
 def test_policy_no_longer_accepts_algorithm_param() -> None:
-    """sequence 变体已删除：algorithm 参数不再存在（inspect 拼写检查拦截）。"""
-    with pytest.raises(ValueError, match="algorithm"):
-        create_policy("weighted_round_robin", algorithm="smooth")
+    """sequence 变体已删除：algorithm 参数不再存在（extra=forbid 拦截）。"""
+    with pytest.raises(ValidationError, match="algorithm"):
+        create_policy("weighted_round_robin", {"algorithm": "smooth"})
 
 
 # ==============================================================================
@@ -368,7 +387,7 @@ def test_policy_no_longer_accepts_algorithm_param() -> None:
 
 def test_create_policy_supports_weighted_round_robin() -> None:
     """create_policy 能按名创建加权轮询并透传参数。"""
-    pol = create_policy("weighted_round_robin", weights={"a": 2})
+    pol = create_policy("weighted_round_robin", {"weights": {"a": 2}})
     assert isinstance(pol, WeightedRoundRobinPolicy)
     assert pol._weights_map == {"a": 2}
 
@@ -416,12 +435,12 @@ def test_resolve_policy_bool_and_int_keys_are_distinct() -> None:
     """回归：True 与 1 缓存键碰撞会跳过构造校验——现在必须区分。
 
     先缓存合法参数 {"x": 1}，再用 {"x": True} 请求：若键碰撞则直接命中
-    缓存不报错；修复后 bool 带类型标记，应触发构造函数 fail-fast。
+    缓存不报错；修复后 bool 带类型标记，应触发参数模型 fail-fast。
     """
     ms_ok = [{"model_identifier": "a", "_policy_name": "load_balanced", "_policy_params": {"latency_weight": 1}}]
     resolve_policy(ms_ok)
     ms_bad = [{"model_identifier": "a", "_policy_name": "load_balanced", "_policy_params": {"latency_weight": True}}]
-    with pytest.raises(ValueError, match="必须是数值"):
+    with pytest.raises(ValidationError, match="latency_weight"):
         resolve_policy(ms_bad)
 
 
@@ -480,32 +499,32 @@ def test_resolve_policy_non_list_model_set_falls_back() -> None:
 
 
 # ==============================================================================
-# 各策略参数自治校验（配置归策略所有）
+# 各策略参数模型校验
 # ==============================================================================
 
 
 def test_load_balanced_validates_negative_params() -> None:
     """load_balanced 拒绝负数参数。"""
-    with pytest.raises(ValueError, match="latency_weight"):
-        LoadBalancedPolicy(latency_weight=-1)
-    with pytest.raises(ValueError, match="penalty_weight"):
-        LoadBalancedPolicy(penalty_weight=-0.5)
+    with pytest.raises(ValidationError, match="latency_weight"):
+        LoadBalancedPolicyParams(latency_weight=-1)
+    with pytest.raises(ValidationError, match="penalty_weight"):
+        LoadBalancedPolicyParams(penalty_weight=-0.5)
 
 
 def test_load_balanced_validates_non_numeric_params() -> None:
     """load_balanced 拒绝非数值参数。"""
-    with pytest.raises(ValueError, match="必须是数值"):
-        LoadBalancedPolicy(usage_penalty_weight="1000")
-    with pytest.raises(ValueError, match="必须是数值"):
-        LoadBalancedPolicy(critical_penalty_multiplier=True)
+    with pytest.raises(ValidationError, match="usage_penalty_weight"):
+        LoadBalancedPolicyParams(usage_penalty_weight="1000")
+    with pytest.raises(ValidationError, match="critical_penalty_multiplier"):
+        LoadBalancedPolicyParams(critical_penalty_multiplier=True)
 
 
 def test_load_balanced_validates_non_finite_params() -> None:
     """load_balanced 拒绝 inf/nan。"""
-    with pytest.raises(ValueError, match="有限数值"):
-        LoadBalancedPolicy(latency_weight=float("inf"))
-    with pytest.raises(ValueError, match="有限数值"):
-        LoadBalancedPolicy(latency_weight=float("nan"))
+    with pytest.raises(ValidationError, match="latency_weight"):
+        LoadBalancedPolicyParams(latency_weight=float("inf"))
+    with pytest.raises(ValidationError, match="latency_weight"):
+        LoadBalancedPolicyParams(latency_weight=float("nan"))
 
 
 def test_load_balanced_invalid_params_fail_fast_via_resolve() -> None:
@@ -531,7 +550,7 @@ def test_round_robin_accepts_empty_params() -> None:
 
 
 def test_round_robin_rejects_unknown_params() -> None:
-    """round_robin 不认识任何参数，传了就报错（inspect 拼写检查）。"""
+    """round_robin 不认识任何参数，传了就报错（extra=forbid 拦截）。"""
     ms = [
         {
             "model_identifier": "a",
@@ -554,12 +573,12 @@ def _write_and_init_config(tmp_path: Path, content: str):
 
 
 def test_config_task_weights_and_stamp(tmp_path: Path) -> None:
-    """policy_params 原样透传进 stamp，entry 携带 _config_name 供策略查权重。"""
+    """policy_params 经 Pydantic 校验后写入 stamp，entry 携带 _config_name 供策略查权重。"""
     config, _ = _write_and_init_config(tmp_path, _VALID_BASE)
     ms = config.get_task("actor")
     assert [e["_config_name"] for e in ms] == ["test/model-a", "test/model-b"]
     assert ms[0]["_policy_name"] == "weighted_round_robin"
-    # policy_params 原样透传（weights 也是构造函数参数）
+    # policy_params 经校验后写入 stamp（weights 也是参数模型字段）
     assert ms[0]["_policy_params"] == {
         "weights": {"test/model-a": 2, "test/model-b": 1},
     }
@@ -624,10 +643,10 @@ def test_config_params_without_policy_inherits_global_policy(
 def test_config_params_inherited_global_policy_param_mismatch_fails_fast(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """继承的全局策略不接受任务级参数时，构造阶段报错（fail-fast 归策略）。
+    """继承的全局策略不接受任务级参数时，get_task 解析阶段报错（fail-fast）。
 
     全局 default_policy = round_robin 不接受任何参数，任务却配了
-    policy_params -> resolve_policy 经构造函数签名校验报错。
+    policy_params -> get_task 经 Pydantic 参数模型校验报错。
     """
     from types import SimpleNamespace
 
@@ -638,10 +657,8 @@ def test_config_params_inherited_global_policy_param_mismatch_fails_fast(
     monkeypatch.setattr(
         "src.core.config.get_core_config", lambda: fake_core
     )
-    ms = config.get_task("actor")
-    assert ms[0]["_policy_name"] == "round_robin"
     with pytest.raises(ValueError, match="weights"):
-        resolve_policy(ms)
+        config.get_task("actor")
 
 
 def test_config_empty_values_round_trip(tmp_path: Path) -> None:
@@ -665,21 +682,17 @@ policy_params = { weights = { "test/model-a" = 2, "test/model-b" = 1 } }
 
 
 def test_config_weights_none_matched_fails_fast(tmp_path: Path) -> None:
-    """weights 的模型名全部拼错 -> 首次建 session 时策略报错（校验在策略层）。
+    """weights 的模型名全部拼错 -> 配置加载阶段即报错。
 
     部分命中属合法行为（未命中的模型回退权重 1，见 partial_match 用例）；
-    策略无法感知完整 model_list，故只对"全不命中"（拼写全错/未携带
-    _config_name）fail-fast。
+    策略层仍保留"全不命中"的运行时兜底，覆盖直接构造 model_set 的调用方。
     """
     content = _VALID_BASE.replace(
         'weights = { "test/model-a" = 2, "test/model-b" = 1 }',
         'weights = { "wrong-name-1" = 2, "wrong-name-2" = 1 }',
     )
-    config, _ = _write_and_init_config(tmp_path, content)
-    ms = config.get_task("actor")
-    pol = resolve_policy(ms)
     with pytest.raises(ValueError, match="没有任何模型配置名命中"):
-        pol.new_session(model_set=ms, request_name="bad")
+        _write_and_init_config(tmp_path, content)
 
 
 def test_config_weights_partial_match_still_applies(tmp_path: Path) -> None:

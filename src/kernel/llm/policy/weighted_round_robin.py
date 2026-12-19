@@ -14,7 +14,7 @@
   时**优先选择本会话尚未尝试过的模型**，保证每个模型至少获得一次独立
   尝试额度；全部模型都试过后才允许回到已试过的模型（按在线平滑选择）。
   权重不参与最大尝试次数的计算，避免放大失败时的重试次数。
-- 所有参数均在构造函数中声明并校验（fail-fast）。
+- 所有参数均由 ``WeightedRoundRobinPolicyParams`` 声明并校验（fail-fast）。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import threading
 from typing import Any
 
 from .base import Policy, RetrySessionBase
+from .config import WeightedRoundRobinPolicyParams
 
 
 def _normalize_weight(value: object) -> int:
@@ -40,37 +41,18 @@ def _normalize_weight(value: object) -> int:
 class WeightedRoundRobinPolicy(Policy):
     """加权轮询：在 `model_set`（list[dict]）上按权重平滑选择。"""
 
-    def __init__(self, *, weights: dict[str, int] | None = None) -> None:
-        """
-        初始化加权轮询策略。
+    params_model = WeightedRoundRobinPolicyParams
+
+    def __init__(self, params: WeightedRoundRobinPolicyParams | None = None) -> None:
+        """初始化加权轮询策略。
 
         Args:
-            weights: 模型权重字典，key 为模型配置名（model_entry 的
-                ``_config_name``），value 为正整数；缺省或未命中的模型权重为 1。
-                直接构造 model_set 的调用方也可在元素上写 ``weight`` 字段（优先级
-                低于本参数）。
-
-        Raises:
-            ValueError: weights 不是字典，或含非正整数权重时。
+            params: 经过 Pydantic 校验的策略参数；缺省使用默认权重。
         """
-        if weights is not None:
-            if not isinstance(weights, dict):
-                raise ValueError(
-                    "weighted_round_robin 的 weights 必须是字典"
-                    "（key 为模型配置名，value 为正整数），"
-                    f"收到: {weights!r}"
-                )
-            for name, weight in weights.items():
-                if (
-                    isinstance(weight, bool)
-                    or not isinstance(weight, int)
-                    or weight <= 0
-                ):
-                    raise ValueError(
-                        f"weighted_round_robin 的 weights['{name}'] 必须是正整数，"
-                        f"收到: {weight!r}"
-                    )
-        self._weights_map: dict[str, int] | None = dict(weights) if weights else None
+        self._params = params or WeightedRoundRobinPolicyParams()
+        self._weights_map: dict[str, int] | None = (
+            dict(self._params.weights) if self._params.weights else None
+        )
         self._lock = threading.Lock()
         # 按 model_set 指纹共享的在线调度状态（每模型的当前权重游标）。
         # 不同 model_set（即使 request_name 相同）各自独立，互不串扰。
@@ -128,7 +110,7 @@ class WeightedRoundRobinPolicy(Policy):
             raise ValueError(
                 f"model_entry['weight'] 必须是整数，收到: {raw_weight!r}"
                 f"（模型: {model.get('_config_name', model.get('model_identifier'))}）；"
-                f"如需非整数权重请改用配置层 policy_params.weights"
+                f"如需非整数权重请改用 params.weights"
             )
         return _normalize_weight(raw_weight)
 

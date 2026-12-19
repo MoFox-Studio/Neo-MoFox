@@ -8,7 +8,10 @@ import pytest
 
 from src.kernel.llm.exceptions import LLMRateLimitError, LLMTimeoutError
 from src.kernel.llm.policy.base import ModelStep, Policy, RetrySessionBase
-from src.kernel.llm.policy.load_balanced import LoadBalancedPolicy
+from src.kernel.llm.policy.load_balanced import (
+    LoadBalancedPolicy,
+    LoadBalancedPolicyParams,
+)
 from src.kernel.llm.policy.round_robin import RoundRobinPolicy, _RoundRobinSession
 
 
@@ -617,11 +620,13 @@ class TestLoadBalancedPolicy:
     def test_policy_creation_with_custom_weights(self) -> None:
         """Test creating LoadBalancedPolicy with custom weights."""
         policy = LoadBalancedPolicy(
-            critical_penalty_multiplier=10.0,
-            default_penalty_increment=2.0,
-            latency_weight=100.0,
-            penalty_weight=500.0,
-            usage_penalty_weight=2000.0,
+            LoadBalancedPolicyParams(
+                critical_penalty_multiplier=10.0,
+                default_penalty_increment=2.0,
+                latency_weight=100.0,
+                penalty_weight=500.0,
+                usage_penalty_weight=2000.0,
+            )
         )
         assert policy.critical_penalty_multiplier == 10.0
         assert policy.default_penalty_increment == 2.0

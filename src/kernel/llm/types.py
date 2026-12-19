@@ -24,7 +24,7 @@ class ModelEntryMeta(TypedDict, total=False):
     - ``weight``: 调度权重（正整数），weighted_round_robin 的回退来源之一
     - ``_config_name``: 模型配置名，策略按此查询 policy_params 中的 per-model 参数
     - ``_policy_name``: 任务级调度策略名（stamp）
-    - ``_policy_params``: 任务级策略参数（stamp），原样透传给策略构造函数
+    - ``_policy_params``: 任务级策略参数（stamp），按策略 Pydantic 参数模型校验后透传
     """
 
     weight: int

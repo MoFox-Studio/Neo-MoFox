@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from src.kernel.config import ConfigBase, SectionBase, config_section, Field
+from src.kernel.llm.policy import POLICY_NAMES, PolicyName
 
 CORE_VERSION = "1.3.0-alpha.3"
 
@@ -321,14 +322,14 @@ class CoreConfig(ConfigBase):
         定义 LLM 运行时的全局行为，例如默认模型调度策略。
         """
 
-        default_policy: Literal["load_balanced", "round_robin", "weighted_round_robin"] = Field(
+        default_policy: PolicyName = Field(
             default="load_balanced",
             description="默认模型调度策略，可选 load_balanced、round_robin 或 weighted_round_robin",
             label="调度策略",
             tag="ai",
             input_type="select",
-            choices=["load_balanced", "round_robin", "weighted_round_robin"],
-            hint="load_balanced: 负载均衡, round_robin: 轮询, weighted_round_robin: 加权轮询（配合 model_tasks 中的 model_weights 使用）",
+            choices=list(POLICY_NAMES),
+            hint="load_balanced: 负载均衡, round_robin: 轮询, weighted_round_robin: 加权轮询（配合 model_tasks 中的 policy_params.weights 使用）",
         )
 
     llm: LLMSection = Field(default_factory=LLMSection)

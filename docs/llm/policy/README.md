@@ -11,10 +11,27 @@
 ```
 policy/
 ├── base.py             # 策略接口定义（ModelStep / PolicySession / Policy）
+├── config.py           # 策略参数的 Pydantic 模型
 ├── round_robin.py      # 轮询策略实现
 ├── load_balanced.py    # 负载均衡策略实现（默认）
+├── weighted_round_robin.py # 加权轮询策略实现
 ├── utils.py            # 退避算法与重试/间隔归一化工具
 └── __init__.py          # 公开 API + 默认策略工厂
+```
+
+每个策略通过类属性 `params_model` 声明自己的 Pydantic 参数模型，配置层、`create_policy`、`resolve_policy` 与 WebUI 均从该模型读取参数定义与约束。
+
+```python
+from src.kernel.llm.policy import (
+    LoadBalancedPolicyParams,
+    create_policy,
+)
+
+# 命名策略 + 参数字典（内部经 Pydantic 模型校验）
+policy = create_policy("load_balanced", {"latency_weight": 100.0})
+
+# 或直接传入参数模型
+policy = create_policy("load_balanced", LoadBalancedPolicyParams(latency_weight=100.0))
 ```
 
 ## 核心接口

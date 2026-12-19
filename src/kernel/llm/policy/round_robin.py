@@ -9,17 +9,19 @@ import threading
 from typing import Any
 
 from .base import Policy, RetrySessionBase
+from .config import RoundRobinPolicyParams
 
 
 class RoundRobinPolicy(Policy):
     """简单轮询：在 `model_set`（list[dict]）上循环选择。
 
-    当前无可配置参数；policy_params 为空字典或未配置即可。
-    未来新增参数时在此构造函数声明并校验（fail-fast），配置侧 policy_params
-    原样透传，无需改动其他层。
+    当前无可配置参数，参数模型为 ``RoundRobinPolicyParams``。
     """
 
-    def __init__(self) -> None:
+    params_model = RoundRobinPolicyParams
+
+    def __init__(self, params: RoundRobinPolicyParams | None = None) -> None:
+        self._params = params or RoundRobinPolicyParams()
         self._lock = threading.Lock()
         self._counters: dict[str, itertools.count] = {}
 
