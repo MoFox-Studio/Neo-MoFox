@@ -1050,12 +1050,12 @@ class CoreConfig(ConfigBase):
             hint="关闭后完全跳过插件市场同步流程",
         )
         base_url: str = Field(
-            default="https://39.96.71.162",
+            default="https://market.mofox.chat/",
             description="插件市场基础地址",
             label="市场地址",
             tag="network",
             input_type="text",
-            placeholder="https://39.96.71.162",
+            placeholder="https://market.mofox.chat/",
         )
         user_id: str = Field(
             default="",
