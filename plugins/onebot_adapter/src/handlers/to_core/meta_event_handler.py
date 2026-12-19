@@ -50,15 +50,11 @@ class MetaEventHandler:
     async def handle_meta_event(self, raw: dict[str, Any]):
         event_type = raw.get("meta_event_type")
         if event_type == MetaEventType.lifecycle:
-            sub_type = raw.get("sub_type")
-            if sub_type == MetaEventType.Lifecycle.connect:
-                self_id = raw.get("self_id")
-                self.stop_heartbeat_monitor()
-                self.last_heart_beat = time.time()
-                logger.info(f"Bot {self_id} 连接成功")
-                # 不在连接时立即启动心跳检查，等第一个心跳包到达后再启动
+            await self._handle_lifecycle(raw)
         elif event_type == MetaEventType.heartbeat:
-            if raw["status"].get("online") and raw["status"].get("good"):
+            status = raw.get("status")
+            status = status if isinstance(status, dict) else {}
+            if status.get("online") and status.get("good"):
                 self_id = raw.get("self_id")
                 interval = raw.get("interval")
                 if interval:
@@ -79,6 +75,45 @@ class MetaEventHandler:
                     self_id,
                     "心跳状态异常",
                 )
+
+    async def _handle_lifecycle(self, raw: dict[str, Any]) -> None:
+        """处理 lifecycle 元事件。
+
+        OneBot 11 的 lifecycle 有 ``connect`` / ``enable`` / ``disable`` 三种
+        ``sub_type``：``enable`` 表示账号启用（每次登录/重连成功都会推送），
+        与 ``connect`` 一样意味着连接就绪；``disable`` 表示账号被禁用或下线。
+        这里统一按就绪/失联处理，避免这些事件落到未知事件透传路径。
+        """
+        sub_type = str(raw.get("sub_type") or "")
+        self_id = raw.get("self_id")
+        status = raw.get("status")
+        status = status if isinstance(status, dict) else {}
+
+        match sub_type:
+            case MetaEventType.Lifecycle.connect | MetaEventType.Lifecycle.enable:
+                if status.get("online") is False or status.get("good") is False:
+                    logger.warning(f"Bot {self_id} 生命周期状态异常: sub_type={sub_type}")
+                    await self._reconnect_after_heartbeat_failure(
+                        self_id,
+                        f"生命周期状态异常({sub_type})",
+                    )
+                    return
+                self.stop_heartbeat_monitor()
+                self.last_heart_beat = time.time()
+                if sub_type == MetaEventType.Lifecycle.connect:
+                    logger.info(f"Bot {self_id} 连接成功")
+                else:
+                    logger.info(f"Bot {self_id} 账号已启用，连接就绪")
+                # 不在就绪时启动心跳检查，等第一个心跳包到达后再启动
+            case MetaEventType.Lifecycle.disable:
+                logger.warning(f"Bot {self_id} 账号已被禁用，开始重连")
+                self.stop_heartbeat_monitor()
+                await self._reconnect_after_heartbeat_failure(
+                    self_id,
+                    "账号被禁用",
+                )
+            case _:
+                logger.debug(f"忽略未知 lifecycle sub_type: {sub_type}")
 
     async def _reconnect_after_heartbeat_failure(
         self,

@@ -28,6 +28,8 @@ class MetaEventType:
 
     class Lifecycle:
         connect = "connect"  # 生命周期 - WebSocket 连接成功
+        enable = "enable"  # 生命周期 - 账号启用（每次登录/重连成功都会推送）
+        disable = "disable"  # 生命周期 - 账号禁用/下线
 
     heartbeat = "heartbeat"  # 心跳
 

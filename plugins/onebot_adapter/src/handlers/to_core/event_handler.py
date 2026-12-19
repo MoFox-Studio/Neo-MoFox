@@ -36,13 +36,12 @@ class EventHandler:
                 logger.debug(f"通用事件处理器不处理 {event_kind} 类型")
                 return None
             case EventKind.META_EVENT:
+                # lifecycle 的各 sub_type（connect / enable / disable）都必须交给
+                # 元事件处理器：enable 是 OneBot 端每次登录/重连成功后都会推送的
+                # 就绪信号，若当作未知事件透传会被下游包装成聊天消息。
                 event_type = cast(str, raw.get("meta_event_type") or "")
-                sub_type = cast(str, raw.get("sub_type") or "")
-                match (event_type, sub_type):
-                    case (MetaEventType.lifecycle, MetaEventType.Lifecycle.connect) | (
-                        MetaEventType.heartbeat,
-                        _,
-                    ):
+                match event_type:
+                    case MetaEventType.lifecycle | MetaEventType.heartbeat:
                         await self.meta_event_handler.handle_meta_event(raw)
                         return None
                     case _:

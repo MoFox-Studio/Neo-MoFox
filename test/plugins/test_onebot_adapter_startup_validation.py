@@ -464,3 +464,119 @@ async def test_on_adapter_unloaded_stops_stale_heartbeat_monitor() -> None:
     assert handler._heartbeat_task is None
     assert handler._interval_checking is False
     assert handler.last_heart_beat == 0.0
+
+
+def _make_adapter() -> OneBotAdapter:
+    """构造一个带最小配置的适配器实例。"""
+    config = OneBotAdapterConfig.from_dict(
+        {
+            "plugin": {"enabled": True, "config_version": "2.0.0"},
+            "bot": {"qq_id": "123456789", "qq_nickname": "MoFoxBot"},
+            "onebot_server": {
+                "mode": "reverse",
+                "host": "localhost",
+                "port": 8095,
+                "access_token": "",
+            },
+            "features": {
+                "group_list_type": "blacklist",
+                "group_list": [],
+                "private_list_type": "blacklist",
+                "private_list": [],
+                "ban_user_id": [],
+                "enable_poke": True,
+                "ignore_non_self_poke": False,
+                "poke_debounce_seconds": 2.0,
+                "enable_emoji_like": True,
+                "enable_reply_at": True,
+                "reply_at_rate": 0.5,
+                "enable_video_processing": True,
+                "video_max_size_mb": 100,
+                "video_download_timeout": 60,
+            },
+        }
+    )
+    plugin = OneBotAdapterPlugin(config=config)
+    return OneBotAdapter(core_sink=cast(Any, _FakeCoreSink()), plugin=plugin)
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_enable_is_treated_as_ready() -> None:
+    """lifecycle.enable 应被当作连接就绪，而不是未知事件透传。"""
+
+    adapter = _make_adapter()
+    adapter.reconnect = AsyncMock()
+    handler = adapter.meta_event_handler
+    handler.last_heart_beat = 0.0
+
+    envelope = await adapter.event_handler.handle_event(
+        {
+            "time": 1796221850,
+            "self_id": 123456789,
+            "post_type": "meta_event",
+            "meta_event_type": "lifecycle",
+            "sub_type": "enable",
+            "status": {"online": True, "good": True},
+        }
+    )
+
+    assert envelope is None
+    assert handler.last_heart_beat > 0
+    adapter.reconnect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_disable_triggers_reconnect() -> None:
+    """lifecycle.disable 表示账号下线，应触发重连而不是透传成消息。"""
+
+    adapter = _make_adapter()
+    adapter.reconnect = AsyncMock()
+
+    envelope = await adapter.event_handler.handle_event(
+        {
+            "time": 1796221850,
+            "self_id": 123456789,
+            "post_type": "meta_event",
+            "meta_event_type": "lifecycle",
+            "sub_type": "disable",
+            "status": {"online": False, "good": False},
+        }
+    )
+
+    assert envelope is None
+    adapter.reconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unknown_meta_event_type_still_passes_through() -> None:
+    """非 lifecycle/heartbeat 的元事件仍按未知事件透传。"""
+
+    adapter = _make_adapter()
+
+    envelope = await adapter.event_handler.handle_event(
+        {
+            "time": 1796221850,
+            "self_id": 123456789,
+            "post_type": "meta_event",
+            "meta_event_type": "some_new_meta_type",
+        }
+    )
+
+    assert envelope is not None
+    extra = cast(dict[str, Any], envelope["message_info"]["extra"])
+    assert extra["is_unknown_event"] is True
+    assert extra["original_post_type"] == "meta_event"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_without_status_does_not_crash() -> None:
+    """心跳缺少 status 字段时不应抛 KeyError，并按异常处理触发重连。"""
+
+    adapter = _make_adapter()
+    adapter.reconnect = AsyncMock()
+
+    await adapter.meta_event_handler.handle_meta_event(
+        {"self_id": 123456789, "meta_event_type": "heartbeat"}
+    )
+
+    adapter.reconnect.assert_awaited_once()
