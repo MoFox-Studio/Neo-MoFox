@@ -71,14 +71,13 @@ async def test_gemini_chat_list_models_delegates_to_stateless_lister(
     async def fake_list(
         lister: gemini_client.GeminiModelLister,
         snapshot: object,
-        *,
         timeout: float,
     ) -> list[object]:
         """记录快照调用，验证委托不创建生成池状态。"""
         calls.append((snapshot, timeout, lister))
         return ["listed"]
 
-    monkeypatch.setattr(gemini_client.GeminiModelLister, "_list_models_from_snapshot", fake_list)
+    monkeypatch.setattr(gemini_client.GeminiModelLister, "_list_full_pages_from_sdk", fake_list)
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"models": []}))
     client = GeminiChatClient(transport=transport)
     result = await client.list_models(model_set=model(), timeout=1.5)

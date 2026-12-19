@@ -33,7 +33,7 @@ from .gemini_codec import (
     resolve_gemini_transport,
     target_identity,
 )
-from .probe_contract import ProviderProbeResult, probe_failure
+from .probe_contract import ProviderProbeResult, probe_failure, probe_http_status
 from .shared import (
     advance_pagination_cursor,
     extract_model_transport_params,
@@ -441,15 +441,6 @@ class GeminiModelLister:
             model_set, timeout, client_label="GeminiModelLister"
         )
         snapshot = resolve_gemini_transport(model_set)
-        return await self._list_models_from_snapshot(snapshot, timeout=timeout)
-
-    async def _list_models_from_snapshot(
-        self,
-        snapshot: GeminiTransportSnapshot,
-        *,
-        timeout: float,
-    ) -> list[ProviderModelInfo]:
-        """按冻结传输快照裁剪预算，通过 SDK 获取完整清单。"""
         effective_timeout = min(float(timeout), snapshot.timeout)
         return await self._list_full_pages_from_sdk(snapshot, effective_timeout)
 
@@ -931,12 +922,9 @@ class GeminiProviderProbe:
                         params={"pageSize": _MODEL_LIST_PROBE_PAGE_SIZE},
                     )
                     response = await http.send(request, stream=True)
+                    # 不解析 JSON，仅读完响应体以保持流读取取消/异常与关闭仲裁语义。
                     await response.aread()
                     status = response.status_code
-                    if not 200 <= status < 300:
-                        raise LLMAPIError(
-                            f"Gemini probe HTTP {status}", status_code=status,
-                        )
                 await owner.aclose()
                 return status
             except BaseException as primary:
@@ -951,12 +939,6 @@ class GeminiProviderProbe:
                 lease, http, primary_error,
                 note="Gemini 探测资源清理也发生错误；主异常保持不变。",
             )
-
-    async def _check_group(
-        self, snapshot: GeminiTransportSnapshot, timeout: float,
-    ) -> int:
-        """保留旧入口并返回真实探测状态码，兼容现有调用方。"""
-        return await self._probe_group_by_snapshot(snapshot, timeout)
 
     async def check(
         self,
@@ -987,28 +969,20 @@ class GeminiProviderProbe:
             covered = 0 if provider_only else count
             group_scope = scope + f"组 {group_index}/{len(groups)}："
             try:
-                status = await self._check_group(snapshot, timeout)
+                status = await self._probe_group_by_snapshot(snapshot, timeout)
             except Exception as error:
-                failure = probe_failure(error)
-                results.append(
-                    ProviderProbeResult(
-                        failure.status,
-                        group_scope + failure.detail,
-                        covered,
-                        0,
-                        group_index=group_index,
-                    )
-                )
+                outcome = probe_failure(error)
             else:
-                results.append(
-                    ProviderProbeResult(
-                        "available",
-                        group_scope + f"HTTP {status}（非生成检查）",
-                        covered,
-                        1,
-                        group_index=group_index,
-                    )
+                outcome = probe_http_status(status)
+            results.append(
+                ProviderProbeResult(
+                    outcome.status,
+                    group_scope + outcome.detail,
+                    covered,
+                    outcome.groups,
+                    group_index=group_index,
                 )
+            )
 
         return results
 

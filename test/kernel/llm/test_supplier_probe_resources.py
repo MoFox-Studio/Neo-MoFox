@@ -200,7 +200,7 @@ async def test_constructor_failure_cleanup_priority(
     monkeypatch.setattr(gemini_client, "build_httpx_transport", transport_factory)
     expected = cancellation if cleanup == "cancel" else primary
     with pytest.raises(type(expected)) as raised:
-        await gemini_client.GeminiProviderProbe()._check_group(resolve_gemini_transport(_entry()), 2)
+        await gemini_client.GeminiProviderProbe()._probe_group_by_snapshot(resolve_gemini_transport(_entry()), 2)
     assert raised.value is expected
     assert close_calls == [True] and clients[0].is_closed
     assert transport.close_calls == 1 and not transport.requests and body.close_calls == 0
@@ -229,7 +229,7 @@ async def test_real_sdk_read_primary_survives_all_ordinary_cleanup(
     monkeypatch.setattr(gemini_client, "build_httpx_transport", factory)
     audit = _CloseAudit(monkeypatch, close_stage)
     with pytest.raises(type(primary)) as raised:
-        await gemini_client.GeminiProviderProbe()._check_group(resolve_gemini_transport(_entry()), 2)
+        await gemini_client.GeminiProviderProbe()._probe_group_by_snapshot(resolve_gemini_transport(_entry()), 2)
     assert raised.value is primary
     assert len(transport.requests) == 1 and transport.close_calls == body.close_calls == 1
     audit.assert_closed()
@@ -254,7 +254,7 @@ async def test_successful_read_reports_close_failure(
     monkeypatch.setattr(gemini_client, "build_httpx_transport", factory)
     audit = _CloseAudit(monkeypatch, close_stage)
     with pytest.raises(Exception) as raised:
-        await gemini_client.GeminiProviderProbe()._check_group(resolve_gemini_transport(_entry()), 2)
+        await gemini_client.GeminiProviderProbe()._probe_group_by_snapshot(resolve_gemini_transport(_entry()), 2)
     expected = {"body": body_error, "sdk_async": audit.async_error,
                 "sdk_sync": audit.sync_error, "http": audit.http_error}.get(close_stage)
     leaves = _leaves(raised.value)

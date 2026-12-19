@@ -96,7 +96,7 @@ async def test_shared_http_model_fetch_returns_status_and_json_and_closes_transp
 
     transport = _TrackingTransport(handler)
     monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: transport)
-    status, body = await shared.fetch_models_via_http(
+    status, body, json_error = await shared.request_models_http(
         "https://offline.invalid",
         "offline-key",
         1.0,
@@ -107,6 +107,7 @@ async def test_shared_http_model_fetch_returns_status_and_json_and_closes_transp
     )
     assert status == 200
     assert body == {"data": [{"id": "one"}]}
+    assert json_error is None
     assert transport.closed
 
 
@@ -162,7 +163,7 @@ async def test_listing_timeout_covers_all_pages(
 
 @pytest.mark.parametrize("client_type", ["openai", "responses", "anthropic"])
 @pytest.mark.parametrize("status", [200, 201, 204])
-async def test_adapter_probe_counts_http_responses_and_only_checks_first_page(
+async def test_adapter_probe_checks_only_single_http_response(
     monkeypatch: pytest.MonkeyPatch, client_type: str, status: int,
 ) -> None:
     """各个内置测活以一个 HTTP 响应计一组，不跟踪列表游标。"""
@@ -434,16 +435,16 @@ async def test_shared_http_rejects_invalid_transport_inputs_and_handles_non_json
 ) -> None:
     """共享 helper 拒绝空地址/非法超时，并将非 JSON 状态响应与空数据区分。"""
     with pytest.raises(ValueError):
-        await shared.fetch_models_via_http("", "key", 1.0, False, False, {})
+        await shared.request_models_http("", "key", 1.0, False, False, {}, allow_empty_api_key=True)
     with pytest.raises(ValueError):
-        await shared.fetch_models_via_http("https://offline.invalid", "key", 0.0, False, False, {})
+        await shared.request_models_http("https://offline.invalid", "key", 0.0, False, False, {}, allow_empty_api_key=True)
 
     transport = _TrackingTransport(lambda request: httpx.Response(204, text="not-json"))
     monkeypatch.setattr(shared, "build_httpx_transport", lambda *, force_ipv4: transport)
-    status, payload = await shared.fetch_models_via_http(
-        "https://offline.invalid", "", 1.0, False, False, {}
+    status, payload, json_error = await shared.request_models_http(
+        "https://offline.invalid", "", 1.0, False, False, {}, allow_empty_api_key=True,
     )
-    assert status == 204 and payload is None and transport.closed
+    assert status == 204 and payload is None and isinstance(json_error, ValueError) and transport.closed
 
 
 @pytest.mark.asyncio
@@ -621,7 +622,7 @@ def test_lister_selection_agrees_for_default_and_injected_clients(alias: str, fi
 
 @pytest.mark.asyncio
 async def test_registry_default_lister_dispatches_all_supported_types() -> None:
-    """默认 registry 入口覆盖 OpenAI、Responses、Anthropic、Gemini 与 legacy。"""
+    """默认 registry 入口覆盖 OpenAI、Responses、Anthropic、Gemini，Bedrock 返回 None。"""
     from src.kernel.llm.model_client.registry import get_model_lister
 
     registry = ModelClientRegistry()

@@ -1,8 +1,7 @@
-"""LLM Provider 客户端共享辅助逻辑。
+"""LLM 模型客户端共享辅助逻辑。
 
-这个模块承载 OpenAI 与 Anthropic 适配层都会复用的无关 provider 的逻辑，
-用于统一传输参数归一化、schema 清洗以及请求观测能力，避免各个客户端随时间
-逐渐出现行为漂移。
+集中承载各协议适配器及非生成探测共用的传输参数解析、预算控制、
+分页游标校验、schema 清洗、临时 HTTP 请求与请求观测辅助能力。
 """
 
 from __future__ import annotations
@@ -207,19 +206,6 @@ async def request_models_http(
         client=client, transport=transport, event_hooks=event_hooks,
     ) as owned_client:
         return await perform(owned_client)
-
-
-async def fetch_models_via_http(
-    base_url: str, api_key: str, timeout: float, trust_env: bool, force_ipv4: bool,
-    headers: Mapping[str, str] | None = None,
-    *, query: Mapping[str, object] | None = None,
-) -> tuple[int, Any]:
-    """兼容旧二元返回接口，允许匿名，非法 JSON（含 204）返回 None。"""
-    status, payload, _json_error = await request_models_http(
-        base_url, api_key, timeout, trust_env, force_ipv4, headers,
-        query=query, allow_empty_api_key=True,
-    )
-    return status, payload
 
 
 async def probe_models_http(model_set: Any, timeout: float) -> int:

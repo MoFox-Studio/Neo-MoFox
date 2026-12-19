@@ -1,8 +1,7 @@
 """供应商非生成探测与默认自有资源关闭的稳定技术入口。"""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 from . import anthropic_client, gemini_client, openai_client, shared
 from .probe_contract import (
@@ -14,13 +13,21 @@ from .probe_contract import (
 from .registry import resolve_client_type
 
 
+class _ModelStatusProbe(Protocol):
+    """按关键字参数执行单次非生成探测并返回真实 HTTP 状态码。"""
+
+    async def __call__(self, *, model_set: Any, timeout: float) -> int:
+        """发送一次不解析正文的探测请求并返回状态码。"""
+        ...
+
+
 class _ModelsProbe:
     """按条目检查模型端点，匿名或传统协议使用公共 HTTP 请求。"""
 
     requires_model_entries = False
 
     def __init__(
-        self, probe_http: Callable[..., Awaitable[int]] | None, *, anonymous: bool = True,
+        self, probe_http: _ModelStatusProbe | None, *, anonymous: bool = True,
     ) -> None:
         """保存协议专用的状态检查回调及匿名访问策略。"""
         self._probe_http = probe_http
