@@ -22,7 +22,7 @@ from src.kernel.llm.types import ModelSet
 async def _preflight_provider(
     bot: Bot, provider: APIProviderSection, models: list[Any], timeout: float,
 ) -> None:
-    """通过领域入口验证原预检行为，不恢复 Bot 的品牌私有方法。
+    """通过领域入口验证预检行为，不依赖 Bot 私有方法。
 
     Args:
         bot: 只提供代理策略与结果日志的测试运行时。
@@ -270,7 +270,7 @@ async def test_managed_shutdown_excludes_its_own_task(
 async def test_fallback_cancellation_always_restores_terminal_and_signals(
     monkeypatch: pytest.MonkeyPatch, runtime_bot: Bot,
 ) -> None:
-    """取消落在 fallback 网络 await 内时，同步恢复各一次且取消继续传播。"""
+    """取消落在备用网络 await 内时，同步恢复各一次且取消继续传播。"""
     entered = asyncio.Event()
     runtime_bot.event_bus.publish = AsyncMock(side_effect=RuntimeError("primary failure"))
     parser, signals = runtime_bot._command_parser, runtime_bot._signal_handler
@@ -461,7 +461,7 @@ async def test_pool_close_step_is_bounded_and_late_cleanup_is_joined(
     monkeypatch: pytest.MonkeyPatch, runtime_bot: Bot,
     fallback: bool, interruption: str,
 ) -> None:
-    """正常及兜底池关闭均可超时或取消，恢复同步资源并追踪迟到清理。"""
+    """正常及备用池关闭均可超时或取消，恢复同步资源并追踪迟到清理。"""
     manager = TaskManager()
     runtime_bot.task_manager = manager
     entered, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()

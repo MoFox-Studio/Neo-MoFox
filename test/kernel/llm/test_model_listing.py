@@ -116,7 +116,7 @@ async def test_shared_http_model_fetch_returns_status_and_json_and_closes_transp
 async def test_listing_timeout_covers_all_pages(
     monkeypatch: pytest.MonkeyPatch, client_type: str, budget_from_config: bool,
 ) -> None:
-    """两页各自未超时，累计超预算时不返回部分清单，并关闭已创建的传输。"""
+    """两页各自未超时但累计超预算时不返回部分清单，并关闭已创建的传输。"""
     loop = asyncio.get_running_loop()
     real_time = loop.time
     elapsed = 0.0

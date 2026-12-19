@@ -341,7 +341,7 @@ class _OwnedStream:
         lease: _ClientLease,
         owner: _ResponseOwner | None = None,
     ) -> None:
-        """初始化拥有请求资源的流，兼容不传 owner 的旧构造。
+        """初始化拥有请求资源的流，兼容未传入 owner 的构造。
 
         Args:
             events: 将 SDK 响应转换为统一事件的迭代器。

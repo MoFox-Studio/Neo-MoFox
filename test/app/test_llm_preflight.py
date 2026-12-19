@@ -13,7 +13,7 @@ from src.kernel.llm.model_client.probe_contract import ProviderProbeResult
 
 
 async def test_preflight_orders_concurrent_groups_by_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """让第二个供应商先完成，仍按配置顺序展示组号，不泄露名称。
+    """第二个供应商先完成时仍按配置顺序展示组号且不泄露名称。
 
     Args:
         monkeypatch: 用事件同步的离线检查替代单供应商入口。

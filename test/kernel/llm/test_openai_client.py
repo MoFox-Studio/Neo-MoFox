@@ -160,8 +160,11 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.model_client.openai_client import _payloads_to_openai_messages
 
         class MockTool:
+            """用于验证工具 payload 转换的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -239,9 +242,12 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.payload.content import Content
 
         class CustomResult(Content):
+            """提供自定义 to_text 方法的测试结果对象。"""
+
             call_id = "custom_call"
 
             def to_text(self):
+                """返回固定自定义文本。"""
                 return "custom result"
 
         payloads = [LLMPayload(ROLE.TOOL_RESULT, [CustomResult()])]
@@ -258,7 +264,10 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.payload.content import Content
 
         class BrokenObject(Content):
+            """转换文本时抛出异常的测试对象。"""
+
             def to_text(self):
+                """模拟文本转换失败并抛出异常。"""
                 raise Exception("Cannot convert")
 
         payloads = [LLMPayload(ROLE.TOOL_RESULT, [BrokenObject()])]
@@ -269,6 +278,7 @@ class TestPayloadsToOpenAIMessages:
         assert messages[0]["content"] == ""
 
     def test_history_tool_call_ids_are_canonicalized_for_cache_stability(self):
+        """验证历史工具调用 ID 规范化以保持缓存前缀稳定。"""
         from src.kernel.llm.model_client.openai_client import _payloads_to_openai_messages
 
         payloads = [
@@ -328,8 +338,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """用于验证函数 schema 规范化的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回待规范化的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -355,8 +368,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """已声明 reason 字段的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回自带 reason 字段的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -388,8 +404,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """execute 已接受 reason 参数的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回不含 reason 字段的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -406,6 +425,7 @@ class TestSchemaNormalization:
                 }
 
             async def execute(self, query: str, reason: str) -> tuple[bool, str]:
+                """接收 query 与 reason 并返回拼接结果。"""
                 return True, f"{query}:{reason}"
 
         tool = _to_openai_tool(MockTool)
@@ -470,6 +490,8 @@ class TestExtractUsage:
         from src.kernel.llm.model_client.openai_client import _extract_usage_from_obj
 
         class Usage:
+            """模拟包含输入 token 明细别名的 usage 对象。"""
+
             prompt_tokens = 90
             completion_tokens = 10
             total_tokens = 100
@@ -500,6 +522,7 @@ class TestOpenAIChatClient:
         client = OpenAIChatClient()
 
         async def test():
+            """在运行中的事件循环内读取并校验循环键。"""
             loop_key = client._get_loop_key()
             assert loop_key > 0
             return loop_key
@@ -667,8 +690,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证保留 tool_choice 配置的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1055,8 +1081,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证 DeepSeek 请求不注入 tool_choice 的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1114,8 +1143,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证其他供应商不注入 tool_choice 的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1169,8 +1201,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证 tool_call_compat 提示词注入的计算器测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回计算器测试工具 schema。"""
                 return {
                     "name": "calculator",
                     "description": "calc",
@@ -1235,14 +1270,19 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class FakeStream:
+            """记录关闭状态的最小异步模拟流。"""
+
             def __init__(self):
+                """初始化产出索引与关闭标记。"""
                 self._index = 0
                 self.closed = False
 
             def __aiter__(self):
+                """返回模拟流自身作为异步迭代器。"""
                 return self
 
             async def __anext__(self):
+                """仅产出单个数据块后结束迭代。"""
                 if self._index > 0:
                     raise StopAsyncIteration
                 self._index += 1
@@ -1260,6 +1300,7 @@ class TestOpenAIChatClient:
                 return chunk
 
             async def aclose(self):
+                """标记底层模拟流已关闭。"""
                 self.closed = True
 
         fake_stream = FakeStream()
@@ -1453,8 +1494,11 @@ class TestReasoningHistoryMode:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证默认思考历史回传模式的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1613,6 +1657,7 @@ class TestCreateRerank:
         client_cls = httpx.AsyncClient
 
         def factory(**kwargs: Any) -> httpx.AsyncClient:
+            """构造注入离线 MockTransport 的异步 HTTP 客户端。"""
             kwargs["transport"] = httpx.MockTransport(handler)
             return client_cls(**kwargs)
 
@@ -1620,6 +1665,7 @@ class TestCreateRerank:
 
     @staticmethod
     def _model_set(**overrides: Any) -> dict[str, Any]:
+        """构造带默认凭据与地址的 rerank 模型配置并应用覆盖项。"""
         model_set: dict[str, Any] = {
             "api_key": "test-key",
             "base_url": "https://rerank.example/v1",
@@ -1630,7 +1676,9 @@ class TestCreateRerank:
 
     @staticmethod
     def _ok(results: Any) -> Any:
+        """生成固定返回指定 results 的成功响应处理器。"""
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回 HTTP 200 及预设 results JSON。"""
             del request
             return httpx.Response(200, json={"results": results})
 
@@ -1643,6 +1691,7 @@ class TestCreateRerank:
         seen: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """记录派生端点请求、鉴权头与请求体并返回未排序结果。"""
             seen["url"] = str(request.url)
             seen["authorization"] = request.headers["Authorization"]
             seen["body"] = json.loads(request.content)
@@ -1688,6 +1737,7 @@ class TestCreateRerank:
         seen: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """记录显式端点请求、透传请求头与请求体。"""
             seen["url"] = str(request.url)
             seen["trace"] = request.headers["X-Trace"]
             seen["body"] = json.loads(request.content)
@@ -1765,6 +1815,7 @@ class TestCreateRerank:
         seen: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """记录从 extra_params 读取的端点地址并返回 data 格式结果。"""
             seen["url"] = str(request.url)
             return httpx.Response(200, json={"data": [{"index": 0, "score": 1}]})
 
@@ -1791,6 +1842,7 @@ class TestCreateRerank:
         seen: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """记录缺失 base_url 时的默认端点请求并返回空结果。"""
             seen["url"] = str(request.url)
             return httpx.Response(200, json={"results": []})
 
@@ -1815,6 +1867,7 @@ class TestCreateRerank:
         seen: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """记录请求体以校验非法 top_n 已被省略。"""
             seen["body"] = json.loads(request.content)
             return httpx.Response(200, json={"results": []})
 
@@ -1847,6 +1900,7 @@ class TestCreateRerank:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回指定 HTTP 错误状态码与拒绝响应体。"""
             del request
             return httpx.Response(status_code, json={"error": "rejected"})
 
@@ -1868,6 +1922,7 @@ class TestCreateRerank:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回 HTTP 503 响应以验证异常携带状态码。"""
             del request
             return httpx.Response(503, text="unavailable")
 
@@ -1891,10 +1946,12 @@ class TestCreateRerank:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         def timeout_handler(request: httpx.Request) -> httpx.Response:
+            """模拟读取超时异常。"""
             del request
             raise httpx.ReadTimeout("read timeout")
 
         def transport_handler(request: httpx.Request) -> httpx.Response:
+            """模拟底层连接拒绝异常。"""
             del request
             raise httpx.ConnectError("connection refused")
 
@@ -1931,6 +1988,7 @@ class TestCreateRerank:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """按用例返回文本或 JSON 以触发协议解析错误。"""
             del request
             if isinstance(body, str):
                 return httpx.Response(200, text=body)

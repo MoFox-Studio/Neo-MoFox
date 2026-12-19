@@ -342,6 +342,7 @@ def _merge_tools(
     seen: set[tuple[str, str]] = set()
 
     def dedup_key(tool: dict[str, Any]) -> tuple[str, str]:
+        """提取工具的 ``(type, name)`` 去重键。"""
         tool_type = str(tool.get("type") or "function")
         name = tool.get("name")
         if name is None:
@@ -450,6 +451,7 @@ def _responses_usage_to_dict(usage_obj: Any) -> dict[str, Any]:
             pass
 
     def coerce(value: Any) -> Any:
+        """将嵌套 usage 字段转为普通字典，保留原始标量值。"""
         if isinstance(value, dict):
             return value
         dump = getattr(value, "model_dump", None)

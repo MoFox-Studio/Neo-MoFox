@@ -40,11 +40,6 @@ from .shared import (
     validate_list_models_request,
 )
 
-# 这个模块把内部 payload 模型适配到 Anthropic 的 message 和 tool 格式。
-# timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
-# 这样当前文件可以更聚焦在 Anthropic 特有的转换规则和流处理上。
-
-
 _ClientCacheKey = tuple[str, str | None, int, float | None, bool, bool]
 _ProviderPayload = dict[str, object]
 

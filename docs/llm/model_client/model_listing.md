@@ -68,7 +68,7 @@ async def list_models(
 
 分页由 SDK 或供应商响应协议决定。不能假定 OpenAI 兼容网关遵循某个固定官方游标格式；网关是否能分页取决于它实际返回的分页协议。若网关未提供可继续的分页信息，只能得到其响应所含条目。
 
-Jev、Vertex AI 和无效 `client_type` 不提供此公共模型列表能力。已识别的 Bedrock 保留启动测活的 legacy 路径，但不因此获得新的 `ModelLister` 能力。
+Jev、Vertex AI 和无效 `client_type` 不提供此公共模型列表能力。已识别的 Bedrock 保留启动测活的公共 HTTP 探测路径，但不因此获得 `ModelLister` 能力。
 
 ## 与启动测活的关系
 

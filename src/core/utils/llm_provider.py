@@ -96,7 +96,7 @@ async def preflight_provider(
             except Exception:
                 if not probe.allows_anonymous_probe:
                     raise
-                # 仅能力明确声明的历史匿名探测可在密钥读取失败后继续。
+                # 仅能力明确允许公共 HTTP 匿名探测时，密钥读取失败后才继续请求。
                 key = ""
             entries.append(_build_provider_entry(provider, key=key, trust_env=trust_env))
         results.extend(await probe.check(entries, timeout, provider_only=provider_only))

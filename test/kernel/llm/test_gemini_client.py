@@ -1,4 +1,4 @@
-"""Real SDK / fake HTTP tests for the Gemini adapter and public request chain."""
+"""Gemini 适配器与公共请求链路的真实 SDK / 离线 HTTP 测试。"""
 import json
 
 import httpx
@@ -11,14 +11,14 @@ from src.kernel.llm.policy.round_robin import RoundRobinPolicy
 
 
 def model() -> dict:
-    """Use only a dummy credential and non-routable service URL."""
+    """构造仅含占位凭据与不可路由地址的测试模型配置。"""
     return dict(api_provider="test", base_url="https://offline.invalid", model_identifier="test-model", api_key="dummy",
                 client_type="gemini", timeout=5.0, max_retry=1, retry_interval=0, price_in=0., price_out=0.,
                 temperature=0., max_tokens=32, extra_params={})
 
 
 def response(*, tool: bool = False) -> dict:
-    """Return a complete native response with an opaque function signature."""
+    """返回包含不透明函数签名的完整原生响应体。"""
     parts = [{"functionCall": {"name": "weather", "args": {"city": "Paris"}}, "thoughtSignature": "c2ln"}] if tool else [{"text": "ok"}]
     return {"candidates": [{"index": 0, "content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
             "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3, "totalTokenCount": 5}}
@@ -26,7 +26,7 @@ def response(*, tool: bool = False) -> dict:
 
 @pytest.mark.parametrize("stream", [False, True])
 async def test_request_nonstream_stream_and_signed_tool_roundtrip(stream: bool) -> None:
-    """The request result survives to_payload and a second SDK generation."""
+    """请求结果经 ``to_payload`` 与第二轮 SDK 调用后仍保留签名状态。"""
     requests: list[dict] = []
     async def handler(req: httpx.Request) -> httpx.Response:
         """记录两轮原生请求，并按请求路径返回流式或非流式响应。"""
@@ -55,7 +55,7 @@ async def test_request_nonstream_stream_and_signed_tool_roundtrip(stream: bool) 
 
 
 async def test_default_registry_is_a_real_gemini_adapter() -> None:
-    """No caller-side fake registry is required to route the native protocol."""
+    """默认注册表直接路由至真实 Gemini 适配器，无需调用方注入替身。"""
     assert isinstance(ModelClientRegistry().gemini, GeminiChatClient)
 
 

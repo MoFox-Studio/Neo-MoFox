@@ -65,10 +65,6 @@ from .shared import (
     validate_list_models_request,
 )
 
-# 这个模块把内部 payload 模型适配到 OpenAI 兼容的 chat、embedding 和 rerank
-# 接口上。timeout、schema 和请求观测等共享逻辑直接来自 ``model_client.shared``，
-# 这样当前文件可以更聚焦在 provider 特有的 payload 映射和 SDK 行为上。
-
 
 def _is_data_url(value: str) -> bool:
     """判断字符串是否为 data URL 格式。
@@ -984,7 +980,7 @@ class OpenAIChatClient:
                         msg.pop("reasoning_content", None)
             # 回传时，为缺失字段的 assistant 历史统一回填：
             # DeepSeek 在携带 tools 时要求历史每一轮都带 reasoning_content，
-            # 即使该轮没有实际发起工具调用。文本消息用自身 content 兜底，
+            # 即使该轮没有实际发起工具调用。文本消息沿用自身 content，
             # 多模态/空内容消息回填空串。
             #
             # ``all`` 模式无条件回填；``on_tool`` 仅在检测到思考模式或历史中已有

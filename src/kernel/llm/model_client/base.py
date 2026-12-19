@@ -37,7 +37,7 @@ class ModelLister(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StreamEvent:
-    """provider-agnostic 的流事件。"""
+    """供应商无关的流事件。"""
 
     text_delta: str | None = None
     reasoning_delta: str | None = None
@@ -56,10 +56,10 @@ class StreamEvent:
 
 @dataclass(slots=True)
 class ModelClientResult:
-    """携带响应、用量及供应商续接状态的结果对象，同时保留旧元组实现兼容。
+    """携带响应、用量及供应商续接状态的结果对象，同时兼容五元组实现。
 
     ``stream_iter`` 由响应消费方负责耗尽或显式关闭；``provider_state`` 与
-    ``stop_reason`` 是结构化结果的扩展字段，不应在旧元组归一化时丢弃。
+    ``stop_reason`` 是结构化结果的扩展字段，在五元组归一化时不应丢弃。
     """
 
     message: str | None = None
@@ -112,6 +112,8 @@ class ChatModelClient(Protocol):
 
 
 class EmbeddingModelClient(Protocol):
+    """文本向量化模型客户端协议。"""
+
     async def create_embedding(
         self,
         *,
@@ -125,6 +127,8 @@ class EmbeddingModelClient(Protocol):
 
 
 class RerankModelClient(Protocol):
+    """文档重排序模型客户端协议。"""
+
     async def create_rerank(
         self,
         *,
@@ -140,6 +144,8 @@ class RerankModelClient(Protocol):
 
 
 class ASRModelClient(Protocol):
+    """语音转文字模型客户端协议。"""
+
     async def create_transcription(
         self,
         *,

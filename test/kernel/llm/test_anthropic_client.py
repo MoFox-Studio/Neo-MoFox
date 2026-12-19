@@ -21,6 +21,7 @@ class MockTool:
 
     @classmethod
     def to_schema(cls) -> dict[str, Any]:
+        """返回天气查询工具的测试 schema。"""
         return {
             "name": "get_weather",
             "description": "Get weather",
@@ -38,18 +39,23 @@ class _FakeAsyncStream:
     """最小异步流上下文。"""
 
     def __init__(self, events: list[Any]) -> None:
+        """保存待依次产出的模拟事件列表。"""
         self._events = events
 
     async def __aenter__(self) -> "_FakeAsyncStream":
+        """进入异步上下文并返回自身。"""
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
+        """退出异步上下文且不吞掉异常。"""
         return None
 
     def __aiter__(self):
+        """返回异步事件迭代器。"""
         return self._iter()
 
     async def _iter(self):
+        """逐条产出预设的模拟事件。"""
         for event in self._events:
             yield event
 
@@ -58,16 +64,19 @@ class _FakeMessagesAPI:
     """模拟 Anthropic messages API。"""
 
     def __init__(self, *, create_response: Any | None = None, stream_events: list[Any] | None = None) -> None:
+        """保存模拟响应、流事件与调用记录。"""
         self.create_response = create_response
         self.stream_events = stream_events or []
         self.create_calls: list[dict[str, Any]] = []
         self.stream_calls: list[dict[str, Any]] = []
 
     async def create(self, **kwargs: Any) -> Any:
+        """记录非流式请求参数并返回预设响应。"""
         self.create_calls.append(kwargs)
         return self.create_response
 
     def stream(self, **kwargs: Any) -> _FakeAsyncStream:
+        """记录流式请求参数并返回模拟异步流。"""
         self.stream_calls.append(kwargs)
         return _FakeAsyncStream(self.stream_events)
 
@@ -76,6 +85,7 @@ class _FakeClient:
     """模拟 Anthropic client。"""
 
     def __init__(self, messages_api: _FakeMessagesAPI) -> None:
+        """绑定模拟 messages API 实例。"""
         self.messages = messages_api
 
 
@@ -307,8 +317,11 @@ def test_to_anthropic_tool_does_not_inject_reason_when_schema_already_has_it() -
     """已有 reason 参数时不应重复注入。"""
 
     class MockToolWithReason:
+        """schema 中已自带 reason 字段的测试工具。"""
+
         @classmethod
         def to_schema(cls) -> dict[str, Any]:
+            """返回已包含 reason 属性的测试 schema。"""
             return {
                 "name": "test_tool",
                 "description": "desc",
@@ -342,8 +355,11 @@ def test_to_anthropic_tool_does_not_inject_reason_when_execute_accepts_it() -> N
     """execute 已声明 reason 时不应额外注入 schema 参数。"""
 
     class MockToolWithExecuteReason:
+        """execute 签名已接受 reason 参数的测试工具。"""
+
         @classmethod
         def to_schema(cls) -> dict[str, Any]:
+            """返回不含 reason 属性的测试 schema。"""
             return {
                 "name": "test_tool",
                 "description": "desc",
@@ -360,6 +376,7 @@ def test_to_anthropic_tool_does_not_inject_reason_when_execute_accepts_it() -> N
             }
 
         async def execute(self, query: str, reason: str) -> tuple[bool, str]:
+            """接收 query 与 reason 并返回拼接结果。"""
             return True, f"{query}:{reason}"
 
     tool = _to_anthropic_tool(MockToolWithExecuteReason)

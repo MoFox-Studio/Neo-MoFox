@@ -143,14 +143,14 @@ async def test_invalid_probe_never_rotates_provider_key(
 
 
 async def test_legacy_anonymous_probe_when_key_rotation_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """旧兼容探测取密钥失败仍匿名 GET，不把此策略扩到其他能力。"""
+    """允许匿名的公共 HTTP 探测在取密钥失败后仍发起匿名 GET，不扩展到其他能力。"""
     import httpx
 
     requests: list[httpx.Request] = []
     original = httpx.AsyncClient
 
     def handle(request: httpx.Request) -> httpx.Response:
-        """记录匿名请求并保持旧 HTTP 状态诊断。"""
+        """记录匿名请求并返回 HTTP 403 状态响应。"""
         requests.append(request)
         return httpx.Response(403, json={})
 

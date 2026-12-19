@@ -22,7 +22,7 @@ class _ModelStatusProbe(Protocol):
 
 
 class _ModelsProbe:
-    """按条目检查模型端点，匿名或传统协议使用公共 HTTP 请求。"""
+    """按条目检查模型端点，未提供专用探活或允许匿名时使用公共 HTTP 探测。"""
 
     requires_model_entries = False
 
@@ -64,13 +64,13 @@ def get_provider_probe(client_type: object) -> ProviderProbe:
         return _ModelsProbe(anthropic_client.AnthropicModelLister().probe_models)
     if kind == "gemini":
         return gemini_client.GeminiProviderProbe()
-    # 类型解析已排除未知协议，剩下的 Bedrock 仅支持传统 HTTP 检查。
+    # 类型解析已排除未知协议，剩下的 Bedrock 使用公共 HTTP 探测。
     return _ModelsProbe(None)
 
 
 async def close_default_model_clients() -> None:
     """仅回收明确自有的默认资源，不创建默认实例、不遍历注入注册表。
 
-    当前只委托旧 Gemini 关闭入口；历史 OpenAI/Anthropic 缓存不因此纳入回收。
+    当前只委托 ``close_gemini_clients()``；既有 OpenAI/Anthropic 客户端缓存不因此纳入回收。
     """
     await gemini_client.close_gemini_clients()
