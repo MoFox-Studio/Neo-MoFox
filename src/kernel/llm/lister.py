@@ -5,18 +5,23 @@
 """
 from __future__ import annotations
 
-from typing import Any, Protocol
+from collections.abc import Iterable
+from typing import Any, Protocol, cast
 
 from .exceptions import LLMProviderUnavailableError
 from .model_client.base import ProviderModelInfo
 from .model_client.provider_probe import ProviderProbeResult, get_provider_probe
 from .model_client.registry import get_model_lister
+from .types import ModelSet
 
 
 class ProviderTransportConfig(Protocol):
     """为模型清单提供默认传输配置的供应商协议。"""
 
-    client_type: object
+    @property
+    def client_type(self) -> object:
+        """返回用于选择清单或预检适配器的客户端类型。"""
+        ...
 
     def get_api_key(self) -> str:
         """取得本次查询使用的密钥快照。
@@ -55,7 +60,7 @@ class ProviderModelConfig(Protocol):
     def get_model_set_by_name(
         self, model_name: str, *, temperature: float | None = None,
         max_tokens: int | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> ModelSet | list[dict[str, Any]]:
         """按模型名称合并并返回有效模型条目。
 
         Args:
@@ -145,7 +150,10 @@ async def preflight_provider(
                     if isinstance(model, dict):
                         entries.append(model)
                     else:
-                        entries.extend(model_config.get_model_set_by_name(model.name))
+                        # ModelEntry 是 TypedDict；此处只迭代原条目，不复制或改写配置。
+                        entries.extend(cast(
+                            "Iterable[dict[str, Any]]", model_config.get_model_set_by_name(model.name),
+                        ))
                 except Exception as error:
                     results.append(ProviderProbeResult(
                         "unverified",
