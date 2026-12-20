@@ -1,4 +1,4 @@
-"""离线演示领域预检的可替换探测入口，不读取真实配置或访问供应商。"""
+"""离线演示内核预检的可替换探测入口，不读取真实配置或访问供应商。"""
 from __future__ import annotations
 
 import asyncio
@@ -8,10 +8,10 @@ from typing import Any
 from unittest.mock import patch
 
 # 与相邻内核示例一致，支持从仓库根目录直接运行此文件。
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from src.core.config.model_config import APIProviderSection, ModelConfig  # noqa: E402
-from src.core.utils.llm_provider import preflight_provider  # noqa: E402
+from src.kernel.llm.lister import preflight_provider  # noqa: E402
 from src.kernel.llm import LLMProviderUnavailableError  # noqa: E402
 from src.kernel.llm.model_client.provider_probe import (  # noqa: E402
     ProviderProbeResult,
@@ -43,8 +43,8 @@ async def main() -> None:
     config = ModelConfig(api_providers=[APIProviderSection(
         name="offline", api_key="unused-offline-key", client_type="gemini",
     )], models=[])
-    # 仅替换探测器选择，单供应商配置仍由 Core 准备。
-    with patch("src.core.utils.llm_provider.get_provider_probe", offline_probe):
+    # 仅替换探测器选择，单供应商配置由 Kernel 入口准备。
+    with patch("src.kernel.llm.lister.get_provider_probe", offline_probe):
         results = await preflight_provider(config, config.get_provider("offline"), timeout=1, trust_env=False)
     for result in results:
         print(result.status, result.detail)

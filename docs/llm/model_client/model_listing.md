@@ -50,6 +50,19 @@ async def list_models(
 
 `get_model_lister(client_type)` 只根据客户端类型和别名分发表构造无状态的 `OpenAIModelLister`（含 Responses）、`AnthropicModelLister` 或 `GeminiModelLister`，不创建聊天客户端，也不参与启动测活。聊天客户端原有的 `list_models` 方法委托给相同实现。注册表只对自己装配且未被替换的默认实例使用工厂；注入实例必须自行实现可调用的 `list_models`。已识别的 Bedrock 返回 `None`，未知类型直接报错。
 
+默认供应商清单入口位于 `src/kernel/llm/lister.py`：
+
+```python
+from src.kernel.llm.model_client import ProviderModelInfo
+from src.kernel.llm.lister import list_provider_models
+
+models: list[ProviderModelInfo] = await list_provider_models(
+    provider, timeout=10.0, trust_env=False,
+)
+```
+
+`provider` 只需提供 `client_type`、`get_api_key()` 与 `build_transport_entry(key=..., extra_params=...)`。入口先按 `client_type` 确认默认适配器支持清单，再读取密钥并构造默认传输条目，因此不支持的协议不会读取或轮询凭据。该入口位于内核层，不依赖 Core/App 的配置实现，也不经过启动测活；HTTP 与 SDK 错误原样传播。
+
 ## 内置适配器与边界
 
 | 客户端类型 | 实现方式 | 行为 |
@@ -64,7 +77,7 @@ async def list_models(
 
 `list_models` 始终查询完整清单。每一页都要有合法的 JSON 容器：OpenAI 与 Anthropic 要求 `data` 为列表，Gemini 要求 `models` 为列表。空列表有效，`{}` 无效。非法或重复的续页游标会抛错；Gemini 的 `nextPageToken` 为 `null`、缺失或空串表示结束。失败时不返回已收集的部分结果。
 
-插件可直接用 [`llm_api.list_provider_models()`](../../guides/plugin-authoring/10-llm-api.md#按供应商名称发现远端模型) 按供应商名称列举模型，无需自行组装包含凭据的 `model_set`，也不要求本地已有模型。
+插件可直接用 [`llm_api.list_provider_models()`](../../guides/plugin-authoring/10-llm-api.md#按供应商名称发现远端模型) 按供应商名称列举模型，无需自行组装包含凭据的 `model_set`，也不要求本地已有模型；插件入口只负责按名称取出供应商配置并调用 Kernel 的默认清单入口。
 
 分页由 SDK 或供应商响应协议决定。不能假定 OpenAI 兼容网关遵循某个固定官方游标格式；网关是否能分页取决于它实际返回的分页协议。若网关未提供可继续的分页信息，只能得到其响应所含条目。
 

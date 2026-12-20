@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 async def preflight_llm_providers(
     model_config: ModelConfig, *, timeout: float, trust_env: bool,
 ) -> list[ProviderProbeResult]:
-    """并发检查已配置的供应商，单项普通失败由 Core 隔离。
+    """并发检查已配置的供应商，单项普通失败由内核入口隔离。
 
     Args:
         model_config: 已加载的模型配置，供应商顺序用于定位结果。
@@ -26,7 +26,7 @@ async def preflight_llm_providers(
     Returns:
         按配置顺序展开的安全结果；没有供应商时返回空列表。取消继续传播。
     """
-    from src.core.utils.llm_provider import preflight_provider
+    from src.kernel.llm.lister import preflight_provider
 
     groups = await asyncio.gather(*(
         preflight_provider(model_config, provider, timeout=timeout, trust_env=trust_env)

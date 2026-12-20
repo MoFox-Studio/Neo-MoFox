@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 from src.app.plugin_system.types import ProviderModelInfo
 from src.core.config import get_core_config, get_model_config
-from src.core.utils.llm_provider import list_provider_models as _list_provider_models
 from src.kernel.llm import (
     EmbeddingRequest,
     LLMContextManager,
@@ -23,6 +22,7 @@ from src.kernel.llm import (
     ToolRegistry,
     get_llm_stats_collector,
 )
+from src.kernel.llm.lister import list_provider_models as _list_provider_models
 from src.kernel.llm.usable_execution import (
     exec_llm_usable,
 )
@@ -248,7 +248,8 @@ async def list_provider_models(
     HTTP 与 SDK 错误向调用方传播，不使用启动测活的状态语义。
     """
     return await _list_provider_models(
-        get_model_config(), provider_name, timeout=timeout,
+        get_model_config().get_provider(provider_name),
+        timeout=timeout,
         trust_env=get_core_config().advanced.trust_env,
     )
 

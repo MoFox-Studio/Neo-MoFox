@@ -5,9 +5,9 @@
 ## 职责与调用链
 
 - Bot 在配置和日志就绪后调用 `src/app/runtime/llm_preflight.py` 的 `run_llm_preflight()`。该模块判断预检开关，通过 `preflight_llm_providers()` 并发调用单供应商入口，按配置顺序记录结果并更新界面。停机时仍由 Bot 等待活动任务退出后安排默认资源回收。
-- `src/core/utils/llm_provider.py` 的 `preflight_provider()` 为单个供应商准备输入。需要模型条目时复用 `ModelConfig.get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
+- `src/kernel/llm/lister.py` 的 `preflight_provider()` 为单个供应商准备预检输入。它接收结构化供应商与模型配置协议，需要模型条目时调用配置对象的 `get_model_set_by_name()`，沿用每个条目合并时取得的密钥。配置合并失败逐项返回未验证，全部失败也不改用供应商默认配置。
 - `get_provider_probe(client_type)` 与客户端分发只共用 `resolve_client_type()` 解析类型和别名。探测器直接选择协议的状态检查方法，不读取注册表中的客户端或调用模型清单接口。注入、替换或清空聊天客户端不会改变测活行为。
-- 插件的 `llm_api.list_provider_models()` 委托 Core 的 `list_provider_models()` 查询[完整模型清单](./model_listing.md)，不经过启动预检。清单查询严格校验每一页，失败时向调用方抛错。
+- 插件的 `llm_api.list_provider_models()` 委托 Kernel 的 `src/kernel/llm/lister.py` 查询[完整模型清单](./model_listing.md)，不经过启动预检。Kernel 入口按客户端类型选择默认适配器，在读取凭据前拒绝不支持的类型，再通过供应商配置构造默认传输条目；清单查询严格校验每一页，失败时向调用方抛错。
 - OpenAI、Responses 通过 SDK 获取原始 HTTP 响应，Anthropic 直接请求 `/models`。允许匿名检查的协议在空密钥时移除 `Authorization`，保留附加请求头、查询参数、环境代理策略、IPv4 设置和供应商超时上限。
 - Gemini 按传输快照去重，每组用独占临时客户端请求一次 `GET /{version}/models?pageSize=1`。这里不调用 SDK 的列表分页器，也不借用生成池。
 - Jev、Vertex AI 和无效 `client_type` 在请求前拒绝；已识别的 Bedrock 无论是否有密钥都走公共 HTTP 测活路径，不代表它支持公共模型列表能力。
@@ -34,4 +34,4 @@ Gemini 关闭仍为当前循环 idle-only。活动请求必须先完成响应关
 
 工具续轮的来源目标匹配由注册表技术入口负责，通用执行器不导入 Gemini codec。目标仍精确绑定 `api_provider + 规范化端点/版本 + model_identifier`，不放宽签名来源锁。SDK 异常的安全日志标记由错误归一化层产生，执行器不猜第三方包名。
 
-离线示例：[Core 单供应商预检](../../../examples/src/core/llm_provider_example.py)使用替身探测器；[App 批量预检](../../../examples/src/app/runtime/llm_preflight_example.py)演示按配置顺序汇总结果。两者均不读取真实配置或访问网络。
+离线示例：[Kernel 单供应商预检](../../../examples/src/kernel/llm/provider_example.py)使用替身探测器；[App 批量预检](../../../examples/src/app/runtime/llm_preflight_example.py)演示按配置顺序汇总结果。两者均不读取真实配置或访问网络。

@@ -20,6 +20,7 @@ LLM 模块是 Neo-MoFox 中用于与大语言模型交互的核心组件。它�
 kernel/llm/
 ├── __init__.py              # 公开 API 导出
 ├── types.py                 # 类型定义（ModelEntry, ModelSet, RequestType）
+├── lister.py                # 供应商默认传输配置的模型清单与预检入口
 ├── exceptions.py            # 标准化异常类 + classify_exception
 ├── roles.py                 # 消息角色枚举
 ├── request.py               # LLMRequest 门面 + 模型校验
@@ -42,6 +43,7 @@ kernel/llm/
 │   ├── base.py              # 客户端接口协议（Chat/Embedding/Rerank）
 │   ├── openai_client.py     # OpenAI 实现
 │   ├── anthropic_client.py  # Anthropic 实现
+│   ├── provider_probe.py    # 非生成探测与默认自有资源回收
 │   ├── registry.py          # 客户端注册表
 │   ├── shared.py            # 共享工具
 │   └── __init__.py

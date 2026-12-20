@@ -19,7 +19,7 @@ async def main() -> None:
         APIProviderSection(name=name, client_type="openai", api_key="unused-offline-key")
         for name in ("first", "second")
     ], models=[])
-    with patch("src.core.utils.llm_provider.preflight_provider", side_effect=[
+    with patch("src.kernel.llm.lister.preflight_provider", side_effect=[
         [ProviderProbeResult("unverified", "HTTP 预检失败（HTTP 403），未验证")],
         [ProviderProbeResult("available", "HTTP 204（非生成检查）", groups=1)],
     ]):

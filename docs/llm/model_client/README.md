@@ -21,7 +21,7 @@ model_client/
 └── __init__.py          # 公开 API
 ```
 
-启动预检、领域配置准备及默认资源所有权见 [运行时技术边界](./provider_probe.md)。Bot 不构造供应商 SDK 或管理池；外部注入客户端不由默认资源入口回收。
+启动预检、供应商配置入口及默认资源所有权见 [运行时技术边界](./provider_probe.md)。供应商默认配置的模型清单与预检入口位于 `src/kernel/llm/lister.py`。Bot 不构造供应商 SDK 或管理池；外部注入客户端不由默认资源入口回收。
 
 ## StreamEvent（流事件）
 

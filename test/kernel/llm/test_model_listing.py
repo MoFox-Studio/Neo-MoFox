@@ -18,6 +18,7 @@ from src.kernel.llm.model_client import (
     OpenAIChatClient,
     ProviderModelInfo,
 )
+from src.kernel.llm.lister import list_provider_models
 from src.kernel.llm.model_client import anthropic_client, gemini_client, openai_client, provider_probe, shared
 
 
@@ -54,6 +55,93 @@ class _TrackingTransport(httpx.MockTransport):
         """记录关闭并执行父类资源清理。"""
         self.closed = True
         await super().aclose()
+
+
+@pytest.mark.asyncio
+async def test_default_provider_listing_builds_entry_after_lister_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """内核默认清单入口先选择适配器，再用密钥与代理策略构造条目。"""
+    from src.kernel.llm import lister as provider_entry
+
+    calls: list[tuple[dict[str, Any], float]] = []
+
+    class FakeLister:
+        """记录默认入口传入的技术条目与预算。"""
+
+        async def list_models(
+            self, *, model_set: Any, timeout: float,
+        ) -> list[ProviderModelInfo]:
+            """记录条目并返回固定模型元数据。"""
+            calls.append((model_set, timeout))
+            return [ProviderModelInfo("remote")]
+
+    class FakeProvider:
+        """提供默认传输条目的离线供应商配置。"""
+
+        client_type = "openai"
+
+        def get_api_key(self) -> str:
+            """返回固定密钥快照。"""
+            return "offline-key"
+
+        def build_transport_entry(
+            self, *, key: str, extra_params: dict[str, Any],
+        ) -> dict[str, Any]:
+            """记录密钥并构造最小传输条目。"""
+            assert key == "offline-key"
+            return {
+                "client_type": self.client_type,
+                "api_key": key,
+                "extra_params": extra_params,
+            }
+
+    def select_lister(client_type: object) -> FakeLister | None:
+        """只为 openai 返回列表替身，其他类型模拟不支持。"""
+        return FakeLister() if client_type == "openai" else None
+
+    monkeypatch.setattr(provider_entry, "get_model_lister", select_lister)
+    assert await list_provider_models(
+        FakeProvider(), timeout=1.5, trust_env=False,
+    ) == [ProviderModelInfo("remote")]
+    assert calls == [(
+        {
+            "client_type": "openai",
+            "api_key": "offline-key",
+            "extra_params": {"trust_env": False},
+        },
+        1.5,
+    )]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_type", ["bedrock", "unknown"])
+async def test_default_provider_listing_rejects_unsupported_before_reading_key(
+    client_type: str,
+) -> None:
+    """不支持或无效类型在读取密钥前拒绝，不创建传输或网络请求。"""
+
+    class FakeProvider:
+        """任何方法调用都会失败的供应商配置。"""
+
+        def __init__(self, kind: str) -> None:
+            """保存待验证的客户端类型。"""
+            self.client_type = kind
+
+        def get_api_key(self) -> str:
+            """若被调用说明凭据读取早于能力校验。"""
+            raise AssertionError("不应读取密钥")
+
+        def build_transport_entry(
+            self, *, key: str, extra_params: dict[str, Any],
+        ) -> dict[str, Any]:
+            """若被调用说明传输构造早于能力校验。"""
+            raise AssertionError("不应构造传输条目")
+
+    with pytest.raises(LLMProviderUnavailableError):
+        await list_provider_models(
+            FakeProvider(client_type), timeout=1.0, trust_env=False,
+        )
 
 
 @pytest.mark.asyncio

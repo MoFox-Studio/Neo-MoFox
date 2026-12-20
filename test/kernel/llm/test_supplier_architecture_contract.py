@@ -13,14 +13,14 @@ from src.kernel.llm.model_client.registry import ModelClientRegistry
 
 ROOT = Path(__file__).resolve().parents[3]
 NEW_MODULES = (
-    "src/core/utils/llm_provider.py", "src/app/runtime/llm_preflight.py",
+    "src/kernel/llm/lister.py", "src/app/runtime/llm_preflight.py",
     "src/kernel/llm/model_client/provider_probe.py", "src/kernel/llm/model_client/probe_contract.py",
-    "test/core/utils/test_llm_provider.py", "test/app/test_llm_preflight.py",
+    "test/kernel/llm/test_provider_preflight.py", "test/app/test_llm_preflight.py",
     "test/app/test_bot_supplier_boundary.py", "test/kernel/llm/test_supplier_boundary.py",
     "test/kernel/llm/test_supplier_probe_resources.py",
     "test/kernel/llm/test_supplier_architecture_contract.py",
     "test/kernel/llm/test_model_listing.py",
-    "examples/src/core/llm_provider_example.py", "examples/src/app/runtime/llm_preflight_example.py",
+    "examples/src/kernel/llm/provider_example.py", "examples/src/app/runtime/llm_preflight_example.py",
     "examples/src/kernel/llm/model_listing_example.py",
 )
 
@@ -45,17 +45,16 @@ def test_boundary_module_declarations(relative: str) -> None:
 
 def test_boundary_import_direction_and_bot_responsibility() -> None:
     """职责约束配合行为替换测试，不把字符串消失当作唯一架构证明。"""
-    for relative in ["src/kernel/llm/model_client/provider_probe.py", "src/kernel/llm/model_client/probe_contract.py"]:
+    for relative in [
+        "src/kernel/llm/model_client/provider_probe.py",
+        "src/kernel/llm/model_client/probe_contract.py",
+        "src/kernel/llm/lister.py",
+    ]:
         tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 assert not (node.module or "").startswith(("src.core", "src.app"))
-    provider = ast.parse((ROOT / "src/core/utils/llm_provider.py").read_text(encoding="utf-8"))
-    for node in ast.walk(provider):
-        if isinstance(node, ast.ImportFrom):
-            assert not (node.module or "").startswith("src.app")
-        if isinstance(node, ast.AsyncFunctionDef):
-            assert node.name != "preflight_llm_providers"
+    assert not (ROOT / "src/core/utils/llm_provider.py").exists()
     tree = ast.parse((ROOT / "src/app/runtime/bot.py").read_text(encoding="utf-8"))
     methods = [node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
                and node.name in {"_preflight_llm_providers", "shutdown"}]

@@ -1,4 +1,4 @@
-"""验证领域预检只准备配置，不承担供应商 SDK 与传输机制。"""
+"""验证内核预检只准备配置，不承担供应商 SDK 与传输机制。"""
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from src.core.config.model_config import APIProviderSection, ModelConfig, ModelInfoSection
-from src.core.utils import llm_provider
+from src.kernel.llm import lister as llm_provider
 
 
 class RecordingProbe:

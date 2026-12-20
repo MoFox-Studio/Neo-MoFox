@@ -31,7 +31,7 @@ Bot.initialize() 采用单条进度链路，按阶段推进。
 
 - 配置系统：加载 core/model 配置。
 - 日志系统：初始化 logger。
-- LLM 预检：`run_llm_preflight()` 在开关关闭时直接显示“已跳过”，不再获取模型配置。启用时，`preflight_llm_providers()` 并发调用 Core 的单供应商入口，按配置顺序汇总安全诊断和覆盖计数。普通预检失败不阻断启动，取消继续传播。`llm_preflight_timeout` 是每组预算，配置为 `0` 时沿用历史值 `5` 秒。见[技术边界](../llm/model_client/provider_probe.md)和[离线示例](../../examples/src/app/runtime/llm_preflight_example.py)。
+- LLM 预检：`run_llm_preflight()` 在开关关闭时直接显示“已跳过”，不再获取模型配置。启用时，`preflight_llm_providers()` 并发调用 Kernel 的单供应商预检入口，按配置顺序汇总安全诊断和覆盖计数。普通预检失败不阻断启动，取消继续传播。`llm_preflight_timeout` 是每组预算，配置为 `0` 时沿用历史值 `5` 秒。见[技术边界](../llm/model_client/provider_probe.md)和[离线示例](../../examples/src/app/runtime/llm_preflight_example.py)。
 - 事件总线、任务管理器、调度器、WatchDog。
 - 数据库与 schema 对齐。
 - 向量数据库、JSON 存储初始化。
