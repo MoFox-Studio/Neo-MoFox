@@ -167,8 +167,14 @@ class MessageHandler:
         # 解析消息段
         message_segments = raw.get("message", [])
         seg_list: list[Seg] = []
+        flash_transfers: list[dict[str, Any]] = []
 
         for segment in message_segments:
+            if (
+                isinstance(segment, dict)
+                and segment.get("type") == RealMessageType.flashtransfer
+            ):
+                flash_transfers.append(self._get_flash_transfer_info(segment))
             seg_message = await self.handle_single_segment(segment, raw)
             if seg_message:
                 seg_list.append(seg_message)
@@ -185,7 +191,50 @@ class MessageHandler:
 
         msg_builder.seg_list(cast(list[SegPayload], seg_list))
 
-        return msg_builder.build()
+        envelope = msg_builder.build()
+        # 普通消息同样保留平台原始数据，方便下游从 raw_data 取 fileSetId 等信息
+        envelope["raw_message"] = raw
+        if flash_transfers:
+            message_info = cast(dict[str, Any], envelope["message_info"])
+            message_info["extra"] = {
+                "flash_transfers": flash_transfers,
+                "file_set_ids": [
+                    item["file_set_id"]
+                    for item in flash_transfers
+                    if item.get("file_set_id")
+                ],
+            }
+        return envelope
+
+    def _get_flash_transfer_info(self, segment: dict) -> dict[str, Any]:
+        """提取单个 flashtransfer 消息段中的文件集 ID 和原始数据。"""
+        data = segment.get("data")
+        data_dict = data if isinstance(data, dict) else {}
+        file_set_id = str(
+            data_dict.get("fileSetId")
+            or data_dict.get("file_set_id")
+            or data_dict.get("fileset_id")
+            or ""
+        ).strip()
+        return {
+            "file_set_id": file_set_id,
+            "raw": segment,
+        }
+
+    def _handle_flash_transfer_segment(self, segment: dict) -> Seg:
+        """把 flashtransfer 消息段转换为可读文本段。"""
+        info = self._get_flash_transfer_info(segment)
+        file_set_id = str(info["file_set_id"])
+        if file_set_id:
+            description = f"[闪传文件] fileSetId={file_set_id}"
+        else:
+            data = segment.get("data")
+            data_dict = data if isinstance(data, dict) else {}
+            description = (
+                "[闪传文件] "
+                f"{orjson.dumps(data_dict or data, option=orjson.OPT_NON_STR_KEYS).decode()}"
+            )
+        return {"type": "text", "data": description}
 
     async def handle_single_segment(
         self, segment: dict, raw_message: dict, in_reply: bool = False
@@ -238,6 +287,8 @@ class MessageHandler:
                 return await self._handle_json_message(segment)
             case RealMessageType.file:
                 return await self._handle_file_message(segment)
+            case RealMessageType.flashtransfer:
+                return self._handle_flash_transfer_segment(segment)
 
             case _:
                 logger.warning(f"Unsupported segment type: {seg_type}")
