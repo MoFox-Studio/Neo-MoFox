@@ -112,21 +112,28 @@ model_set = llm_api.get_model_set_by_name("your_model_name")
 
 但入门阶段，更建议先按任务取模型这条线走，因为它更自然。
 
-### 按供应商名称发现远端模型
+### 按供应商配置节发现远端模型
 
-如果插件需要为某个供应商展示其远端模型清单，可以在异步函数中调用：
+如果插件需要为某个供应商展示其远端模型清单，可以在异步函数中直接传入 `APIProviderSection`：
 
 ```python
 from src.app.plugin_system.api import llm_api
+from src.core.config.model_config import APIProviderSection
 
-models = await llm_api.list_provider_models("your_provider_name", timeout=10.0)
+provider = APIProviderSection(
+    name="your-provider",
+    base_url="https://api.example.com/v1",
+    api_key="your-api-key",
+    client_type="openai",
+)
+models = await llm_api.list_provider_models(provider, timeout=10.0)
 for model in models:
     print(model.model_id, model.display_name)
 ```
 
-名称对应 `config/model.toml` 中 `api_providers` 的 `name`，不是客户端类型或模型名。即使尚未配置该供应商的任何模型，也能发起查询。调用使用供应商默认端点、凭据和全局代理策略，不会读取某个模型条目的覆盖项，也不会修改配置或发送生成请求。
+配置节既可以来自已保存的模型配置，也可以用页面草稿等未保存配置直接构造，不要求本地已有该供应商的模型。调用使用配置节中的端点、凭据和全局代理策略，不会读取某个模型条目的覆盖项，也不会修改配置或发送生成请求。
 
-返回项类型为 `src.app.plugin_system.types.ProviderModelInfo`。成功但没有模型时返回 `[]`；供应商不存在、不支持列表、拒绝认证或查询超时时会抛出异常。`timeout` 是全部页面共用的秒级预算，与供应商配置中的值取较小者。远端列出的模型不代表已在本地启用，也不保证可以生成。
+返回项类型为 `src.app.plugin_system.types.ProviderModelInfo`。成功但没有模型时返回 `[]`；不支持列表、拒绝认证或查询超时时会抛出异常。`timeout` 是全部页面共用的秒级预算，与供应商配置中的值取较小者。远端列出的模型不代表已在本地启用，也不保证可以生成。
 
 离线示例：`uv run python examples/src/app/plugin_system/api/llm_api_example.py`。
 

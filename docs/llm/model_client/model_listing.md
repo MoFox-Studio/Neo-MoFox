@@ -77,7 +77,7 @@ models: list[ProviderModelInfo] = await list_provider_models(
 
 `list_models` 始终查询完整清单。每一页都要有合法的 JSON 容器：OpenAI 与 Anthropic 要求 `data` 为列表，Gemini 要求 `models` 为列表。空列表有效，`{}` 无效。非法或重复的续页游标会抛错；Gemini 的 `nextPageToken` 为 `null`、缺失或空串表示结束。失败时不返回已收集的部分结果。
 
-插件可直接用 [`llm_api.list_provider_models()`](../../guides/plugin-authoring/10-llm-api.md#按供应商名称发现远端模型) 按供应商名称列举模型，无需自行组装包含凭据的 `model_set`，也不要求本地已有模型；插件入口只负责按名称取出供应商配置并调用 Kernel 的默认清单入口。
+插件可直接用 [`llm_api.list_provider_models()`](../../guides/plugin-authoring/10-llm-api.md#按供应商配置节发现远端模型) 传入供应商配置节（如已保存配置节或未保存的页面草稿构造的 `APIProviderSection`），无需自行组装包含凭据的 `model_set`，也不要求本地已有模型；插件入口使用传入配置节调用 Kernel 的默认清单入口。
 
 分页由 SDK 或供应商响应协议决定。不能假定 OpenAI 兼容网关遵循某个固定官方游标格式；网关是否能分页取决于它实际返回的分页协议。若网关未提供可继续的分页信息，只能得到其响应所含条目。
 

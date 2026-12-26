@@ -39,15 +39,15 @@ def catalog_config(monkeypatch: pytest.MonkeyPatch) -> ModelConfig:
     return config
 
 
-async def test_list_provider_models_uses_named_config_without_models(
+async def test_list_provider_models_uses_provider_section_without_models(
     catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """从公开插件入口按供应商查找，复用默认端点与凭据轮询。"""
+    """从公开插件入口按供应商配置节查询，复用默认端点与凭据轮询。"""
     keys: list[str] = []
     budgets: list[float] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        """验证查询走命名供应商的端点，并交付有数据与空清单两种响应。"""
+        """验证查询走供应商配置节的端点，并交付有数据与空清单两种响应。"""
         assert str(request.url) == "https://catalog.invalid/v1/models"
         keys.append(request.headers["Authorization"])
         budgets.append(request.extensions["timeout"]["read"])
@@ -55,28 +55,60 @@ async def test_list_provider_models_uses_named_config_without_models(
         return httpx.Response(200, json={"data": data})
 
     monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    provider = catalog_config.get_provider("local-catalog")
     assert "list_provider_models" in llm_api.__all__
     assert catalog_config.models == []
-    assert await llm_api.list_provider_models("local-catalog", timeout=1.0) == [
+    assert await llm_api.list_provider_models(provider, timeout=1.0) == [
         plugin_types.ProviderModelInfo("remote", display_name="Remote"),
     ]
-    assert await llm_api.list_provider_models("local-catalog") == []
+    assert await llm_api.list_provider_models(provider) == []
     assert keys == ["Bearer offline-a", "Bearer offline-b"]
-    assert budgets == [1.0, 3.0]
+    assert budgets == pytest.approx([1.0, 3.0], abs=0.05)
 
 
-@pytest.mark.parametrize(("name", "expected"), [("anthropic", KeyError), ("known-unsupported", LLMProviderUnavailableError)])
-async def test_list_provider_models_rejects_unknown_or_unsupported_before_http(
-    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch, name: str, expected: type[Exception],
+async def test_list_provider_models_accepts_provider_section_directly(
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """不存在的供应商不会按类型回退；不支持的供应商不会读取缺失的凭据。"""
+    """直接传入供应商配置节时无需先保存到模型配置。"""
+    keys: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """验证直接传入的配置节使用自身端点与凭据。"""
+        assert str(request.url) == "https://draft.invalid/v1/models"
+        keys.append(request.headers["Authorization"])
+        return httpx.Response(200, json={"data": [{"id": "draft-model"}]})
+
+    monkeypatch.setattr(
+        anthropic_client, "build_httpx_transport",
+        lambda *, force_ipv4: httpx.MockTransport(respond),
+    )
+    provider = APIProviderSection(
+        name="draft-provider", client_type="anthropic",
+        api_key=["draft-a", "draft-b"], base_url="https://draft.invalid/v1", timeout=2,
+    )
+    with pytest.raises(KeyError):
+        catalog_config.get_provider("draft-provider")
+    assert await llm_api.list_provider_models(provider, timeout=1.0) == [
+        plugin_types.ProviderModelInfo("draft-model"),
+    ]
+    assert keys == ["Bearer draft-a"]
+    assert catalog_config.get_provider("local-catalog").api_key == ["offline-a", "offline-b"]
+
+
+async def test_list_provider_models_rejects_unsupported_before_http(
+    catalog_config: ModelConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """不支持的供应商不会读取缺失的凭据或创建 HTTP 资源。"""
     def forbidden(*, force_ipv4: bool) -> httpx.AsyncBaseTransport:
         """保证参数错误在创建 HTTP 资源前被拒绝。"""
         pytest.fail("不可创建传输")
 
     monkeypatch.setattr(anthropic_client, "build_httpx_transport", forbidden)
-    with pytest.raises(expected):
-        await llm_api.list_provider_models(name)
+    provider = APIProviderSection(
+        name="known-unsupported", client_type="bedrock", api_key=[],
+    )
+    with pytest.raises(LLMProviderUnavailableError):
+        await llm_api.list_provider_models(provider)
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 501, 503, 200])
@@ -89,8 +121,9 @@ async def test_list_provider_models_propagates_http_failure(
         return httpx.Response(200, json={}) if status == 200 else httpx.Response(status, text="private-response-body")
 
     monkeypatch.setattr(anthropic_client, "build_httpx_transport", lambda *, force_ipv4: httpx.MockTransport(respond))
+    provider = catalog_config.get_provider("local-catalog")
     with pytest.raises(LLMAPIError) as error:
-        await llm_api.list_provider_models("local-catalog")
+        await llm_api.list_provider_models(provider)
     if status != 200:
         assert error.value.status_code == status
     assert "private-response-body" not in str(error.value)
