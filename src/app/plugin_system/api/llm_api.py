@@ -27,7 +27,7 @@ from src.kernel.llm.usable_execution import (
     exec_llm_usable,
 )
 
-API_VERSION = "1.2.0"
+API_VERSION = "1.3.0"
 
 __all__ = [
     "API_VERSION",
