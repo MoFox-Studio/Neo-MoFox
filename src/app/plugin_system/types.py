@@ -41,6 +41,7 @@ from src.kernel.llm import (
     LLMContextManager,
     LLMResponse,
 )
+from src.kernel.llm.model_client import ProviderModelInfo
 
 
 class TaskType(Enum):
@@ -72,6 +73,7 @@ __all__ = [
     "MessageType",
     "ModelEntry",
     "ModelSet",
+    "ProviderModelInfo",
     "LLMRequest",
     "EmbeddingRequest",
     "RerankRequest",

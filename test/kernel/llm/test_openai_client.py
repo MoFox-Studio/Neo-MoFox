@@ -4,9 +4,11 @@
 """
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from typing import cast, Any
 
+import httpx
 import pytest
 
 from src.kernel.llm import (
@@ -158,8 +160,11 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.model_client.openai_client import _payloads_to_openai_messages
 
         class MockTool:
+            """用于验证工具 payload 转换的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -237,9 +242,12 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.payload.content import Content
 
         class CustomResult(Content):
+            """提供自定义 to_text 方法的测试结果对象。"""
+
             call_id = "custom_call"
 
             def to_text(self):
+                """返回固定自定义文本。"""
                 return "custom result"
 
         payloads = [LLMPayload(ROLE.TOOL_RESULT, [CustomResult()])]
@@ -256,7 +264,10 @@ class TestPayloadsToOpenAIMessages:
         from src.kernel.llm.payload.content import Content
 
         class BrokenObject(Content):
+            """转换文本时抛出异常的测试对象。"""
+
             def to_text(self):
+                """模拟文本转换失败并抛出异常。"""
                 raise Exception("Cannot convert")
 
         payloads = [LLMPayload(ROLE.TOOL_RESULT, [BrokenObject()])]
@@ -267,6 +278,7 @@ class TestPayloadsToOpenAIMessages:
         assert messages[0]["content"] == ""
 
     def test_history_tool_call_ids_are_canonicalized_for_cache_stability(self):
+        """验证历史工具调用 ID 规范化以保持缓存前缀稳定。"""
         from src.kernel.llm.model_client.openai_client import _payloads_to_openai_messages
 
         payloads = [
@@ -326,8 +338,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """用于验证函数 schema 规范化的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回待规范化的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -353,8 +368,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """已声明 reason 字段的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回自带 reason 字段的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -386,8 +404,11 @@ class TestSchemaNormalization:
         from src.kernel.llm.model_client.openai_client import _to_openai_tool
 
         class MockTool:
+            """execute 已接受 reason 参数的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回不含 reason 字段的测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "desc",
@@ -404,6 +425,7 @@ class TestSchemaNormalization:
                 }
 
             async def execute(self, query: str, reason: str) -> tuple[bool, str]:
+                """接收 query 与 reason 并返回拼接结果。"""
                 return True, f"{query}:{reason}"
 
         tool = _to_openai_tool(MockTool)
@@ -468,6 +490,8 @@ class TestExtractUsage:
         from src.kernel.llm.model_client.openai_client import _extract_usage_from_obj
 
         class Usage:
+            """模拟包含输入 token 明细别名的 usage 对象。"""
+
             prompt_tokens = 90
             completion_tokens = 10
             total_tokens = 100
@@ -498,6 +522,7 @@ class TestOpenAIChatClient:
         client = OpenAIChatClient()
 
         async def test():
+            """在运行中的事件循环内读取并校验循环键。"""
             loop_key = client._get_loop_key()
             assert loop_key > 0
             return loop_key
@@ -665,8 +690,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证保留 tool_choice 配置的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1048,13 +1076,16 @@ class TestOpenAIChatClient:
         assert result[3] == "中间思考"
 
     @pytest.mark.asyncio
-    async def test_default_tool_choice_is_auto_for_deepseek(self):
-        """测试 DeepSeek 场景下默认 tool_choice 为 auto（避免 required 触发 grammar 编译失败）。"""
+    async def test_deepseek_tools_do_not_inject_tool_choice(self) -> None:
+        """DeepSeek 请求保留工具声明，不额外注入 tool_choice 默认值。"""
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证 DeepSeek 请求不注入 tool_choice 的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1103,16 +1134,20 @@ class TestOpenAIChatClient:
         )
 
         call_kwargs = mock_chat.completions.create.call_args.kwargs
-        assert call_kwargs["tool_choice"] == "auto"
+        assert "tool_choice" not in call_kwargs
+        assert call_kwargs["tools"][0]["function"]["name"] == "test_tool"
 
     @pytest.mark.asyncio
-    async def test_default_tool_choice_is_required_for_non_deepseek(self):
-        """测试非 DeepSeek 提供商默认 tool_choice 也为 auto。"""
+    async def test_other_tools_do_not_inject_tool_choice(self) -> None:
+        """其他提供商也保留 SDK/provider 的默认工具选择策略。"""
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证其他供应商不注入 tool_choice 的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1157,7 +1192,8 @@ class TestOpenAIChatClient:
         )
 
         call_kwargs = mock_chat.completions.create.call_args.kwargs
-        assert call_kwargs["tool_choice"] == "auto"
+        assert "tool_choice" not in call_kwargs
+        assert call_kwargs["tools"][0]["function"]["name"] == "test_tool"
 
     @pytest.mark.asyncio
     async def test_create_with_tool_call_compat_prompt_and_parsing(self):
@@ -1165,8 +1201,11 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证 tool_call_compat 提示词注入的计算器测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回计算器测试工具 schema。"""
                 return {
                     "name": "calculator",
                     "description": "calc",
@@ -1231,14 +1270,19 @@ class TestOpenAIChatClient:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class FakeStream:
+            """记录关闭状态的最小异步模拟流。"""
+
             def __init__(self):
+                """初始化产出索引与关闭标记。"""
                 self._index = 0
                 self.closed = False
 
             def __aiter__(self):
+                """返回模拟流自身作为异步迭代器。"""
                 return self
 
             async def __anext__(self):
+                """仅产出单个数据块后结束迭代。"""
                 if self._index > 0:
                     raise StopAsyncIteration
                 self._index += 1
@@ -1256,6 +1300,7 @@ class TestOpenAIChatClient:
                 return chunk
 
             async def aclose(self):
+                """标记底层模拟流已关闭。"""
                 self.closed = True
 
         fake_stream = FakeStream()
@@ -1449,8 +1494,11 @@ class TestReasoningHistoryMode:
         from src.kernel.llm.model_client.openai_client import OpenAIChatClient
 
         class MockTool:
+            """用于验证默认思考历史回传模式的测试工具。"""
+
             @classmethod
             def to_schema(cls):
+                """返回测试工具 schema。"""
                 return {
                     "name": "test_tool",
                     "description": "A test tool",
@@ -1594,3 +1642,595 @@ async def test_create_keeps_stream_options_as_top_level_param():
     assert call_kwargs["stream_options"] == {"include_usage": False}
     assert "stream_options" not in call_kwargs.get("extra_body", {})
 
+
+class TestCreateRerank:
+    """测试基于 HTTP endpoint 的 rerank 请求。
+
+    OpenAI SDK 没有通用的 rerank namespace，因此 create_rerank 直接走 httpx；
+    这里用 MockTransport 拦截请求，验证 URL、鉴权、请求体与响应解析。
+    """
+
+    @staticmethod
+    def _patch_transport(handler) -> Any:
+        """把 httpx.AsyncClient 换成携带 MockTransport 的真实客户端。"""
+        # 必须先取出真实类：patch 之后 httpx.AsyncClient 已指向 factory。
+        client_cls = httpx.AsyncClient
+
+        def factory(**kwargs: Any) -> httpx.AsyncClient:
+            """构造注入离线 MockTransport 的异步 HTTP 客户端。"""
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return client_cls(**kwargs)
+
+        return patch("httpx.AsyncClient", factory)
+
+    @staticmethod
+    def _model_set(**overrides: Any) -> dict[str, Any]:
+        """构造带默认凭据与地址的 rerank 模型配置并应用覆盖项。"""
+        model_set: dict[str, Any] = {
+            "api_key": "test-key",
+            "base_url": "https://rerank.example/v1",
+            "extra_params": {},
+        }
+        model_set.update(overrides)
+        return model_set
+
+    @staticmethod
+    def _ok(results: Any) -> Any:
+        """生成固定返回指定 results 的成功响应处理器。"""
+        def handler(request: httpx.Request) -> httpx.Response:
+            """返回 HTTP 200 及预设 results JSON。"""
+            del request
+            return httpx.Response(200, json={"results": results})
+
+        return handler
+
+    async def test_posts_to_derived_endpoint_and_sorts_results(self):
+        """默认 endpoint 由 base_url 拼接，并按 score 降序截断 top_n。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录派生端点请求、鉴权头与请求体并返回未排序结果。"""
+            seen["url"] = str(request.url)
+            seen["authorization"] = request.headers["Authorization"]
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"index": 1, "relevance_score": 0.9},
+                        {"index": 0, "score": 0.2},
+                        {"index": 2, "score": 0.5},
+                    ]
+                },
+            )
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            results = await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["java", "python", "go"],
+                top_n=2,
+                request_name="test",
+                model_set=self._model_set(),
+            )
+
+        assert results == [
+            {"index": 1, "score": 0.9, "document": "python"},
+            {"index": 2, "score": 0.5, "document": "go"},
+        ]
+        assert seen["url"] == "https://rerank.example/v1/rerank"
+        assert seen["authorization"] == "Bearer test-key"
+        assert seen["body"] == {
+            "model": "rerank-v1",
+            "query": "python",
+            "documents": ["java", "python", "go"],
+            "top_n": 2,
+        }
+
+    async def test_uses_explicit_rerank_endpoint_and_http_overrides(self):
+        """rerank_url、headers/query/body 覆盖均生效。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录显式端点请求、透传请求头与请求体。"""
+            seen["url"] = str(request.url)
+            seen["trace"] = request.headers["X-Trace"]
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"results": []})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(
+                    rerank_url="https://rerank.example/custom/sort",
+                    extra_params={
+                        "headers": {"X-Trace": "trace-1"},
+                        "query": {"tenant": "t1"},
+                        "body": {"return_documents": False},
+                    },
+                ),
+            )
+
+        assert seen["url"] == "https://rerank.example/custom/sort?tenant=t1"
+        assert seen["trace"] == "trace-1"
+        assert seen["body"] == {
+            "model": "rerank-v1",
+            "query": "python",
+            "documents": ["python"],
+            "return_documents": False,
+        }
+
+    async def test_body_cannot_override_core_rerank_fields(self) -> None:
+        """extra_params.body 不能覆盖 model/query/documents。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录实际排序请求体，并返回空结果供核心字段断言。"""
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"results": []})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(
+                    extra_params={
+                        "body": {
+                            "model": "hijacked",
+                            "query": "hijacked",
+                            "documents": ["hijacked"],
+                            "return_documents": False,
+                        }
+                    }
+                ),
+            )
+
+        assert seen["body"] == {
+            "model": "rerank-v1",
+            "query": "python",
+            "documents": ["python"],
+            "return_documents": False,
+        }
+
+    async def test_reads_endpoint_from_extra_params(self):
+        """endpoint 也可以写在 extra_params 中。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录从 extra_params 读取的端点地址并返回 data 格式结果。"""
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"data": [{"index": 0, "score": 1}]})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            results = await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(
+                    extra_params={"rerank_endpoint": "https://rerank.example/v2/rerank"}
+                ),
+            )
+
+        assert seen["url"] == "https://rerank.example/v2/rerank"
+        assert results == [{"index": 0, "score": 1.0, "document": "python"}]
+
+    async def test_defaults_endpoint_without_base_url(self):
+        """没有 base_url 时回落到 OpenAI 兼容地址。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录缺失 base_url 时的默认端点请求并返回空结果。"""
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"results": []})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set={"api_key": "test-key"},
+            )
+
+        assert seen["url"] == "https://api.openai.com/v1/rerank"
+
+    @pytest.mark.parametrize("top_n", [True, 0, -1, None])
+    async def test_omits_invalid_top_n(self, top_n):
+        """bool、非正数与 None 都不应作为 top_n 发给 provider。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """记录请求体以校验非法 top_n 已被省略。"""
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"results": []})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=top_n,
+                request_name="test",
+                model_set=self._model_set(),
+            )
+
+        assert "top_n" not in seen["body"]
+
+    @pytest.mark.parametrize(
+        ("status_code", "error_name"),
+        [
+            (401, "LLMAuthenticationError"),
+            (403, "LLMAuthenticationError"),
+            (429, "LLMRateLimitError"),
+            (500, "LLMAPIError"),
+            (404, "LLMAPIError"),
+        ],
+    )
+    async def test_maps_http_errors_to_llm_exceptions(self, status_code, error_name):
+        """HTTP 状态码映射为标准 LLM 异常，便于上层 failover。"""
+        import src.kernel.llm as llm_module
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """返回指定 HTTP 错误状态码与拒绝响应体。"""
+            del request
+            return httpx.Response(status_code, json={"error": "rejected"})
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            with pytest.raises(getattr(llm_module, error_name)):
+                await client.create_rerank(
+                    model_name="rerank-v1",
+                    query="python",
+                    documents=["python"],
+                    top_n=None,
+                    request_name="test",
+                    model_set=self._model_set(),
+                )
+
+    async def test_api_error_carries_status_code(self):
+        """非 2xx 的 LLMAPIError 保留状态码，便于监控归类。"""
+        from src.kernel.llm import LLMAPIError
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """返回 HTTP 503 响应以验证异常携带状态码。"""
+            del request
+            return httpx.Response(503, text="unavailable")
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            with pytest.raises(LLMAPIError) as exc_info:
+                await client.create_rerank(
+                    model_name="rerank-v1",
+                    query="python",
+                    documents=["python"],
+                    top_n=None,
+                    request_name="test",
+                    model_set=self._model_set(),
+                )
+
+        assert exc_info.value.status_code == 503
+
+    async def test_maps_timeout_and_transport_errors(self):
+        """超时与传输层失败分别映射为 LLMTimeoutError 与 ConnectionError。"""
+        from src.kernel.llm import LLMTimeoutError
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        def timeout_handler(request: httpx.Request) -> httpx.Response:
+            """模拟读取超时异常。"""
+            del request
+            raise httpx.ReadTimeout("read timeout")
+
+        def transport_handler(request: httpx.Request) -> httpx.Response:
+            """模拟底层连接拒绝异常。"""
+            del request
+            raise httpx.ConnectError("connection refused")
+
+        client = OpenAIChatClient()
+        arguments = {
+            "model_name": "rerank-v1",
+            "query": "python",
+            "documents": ["python"],
+            "top_n": None,
+            "request_name": "test",
+            "model_set": self._model_set(),
+        }
+        with self._patch_transport(timeout_handler):
+            with pytest.raises(LLMTimeoutError):
+                await client.create_rerank(**arguments)
+        with self._patch_transport(transport_handler):
+            with pytest.raises(ConnectionError):
+                await client.create_rerank(**arguments)
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            ("not-json", "valid JSON"),
+            ({"model": "rerank-v1"}, "results/data"),
+            ({"results": "oops"}, "must be a list"),
+            ({"results": [1]}, "must be an object"),
+            ({"results": [{"index": "0", "score": 1.0}]}, "index must be an integer"),
+            ({"results": [{"index": 0}]}, "score must be numeric"),
+        ],
+    )
+    async def test_maps_protocol_errors_to_api_error(self, body, message):
+        """成功状态但协议不符时抛出 LLMAPIError，由 policy 决定 failover。"""
+        from src.kernel.llm import LLMAPIError
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """按用例返回文本或 JSON 以触发协议解析错误。"""
+            del request
+            if isinstance(body, str):
+                return httpx.Response(200, text=body)
+            return httpx.Response(200, json=body)
+
+        client = OpenAIChatClient()
+        with self._patch_transport(handler):
+            with pytest.raises(LLMAPIError, match=message):
+                await client.create_rerank(
+                    model_name="rerank-v1",
+                    query="python",
+                    documents=["python"],
+                    top_n=None,
+                    request_name="test",
+                    model_set=self._model_set(),
+                )
+
+    async def test_out_of_range_index_yields_none_document(self):
+        """provider 返回越界 index 时不崩溃，document 置空。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        client = OpenAIChatClient()
+        with self._patch_transport(self._ok([{"index": 7, "score": 0.1}])):
+            results = await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(),
+            )
+
+        assert results == [{"index": 7, "score": 0.1, "document": None}]
+
+    async def test_validates_request_arguments(self):
+        """query/documents 为空时仍在本地失败，不产生网络请求。"""
+        from src.kernel.llm.model_client.openai_client import OpenAIChatClient
+
+        client = OpenAIChatClient()
+        with pytest.raises(ValueError, match="query"):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(),
+            )
+        with pytest.raises(ValueError, match="documents"):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=[],
+                top_n=None,
+                request_name="test",
+                model_set=self._model_set(),
+            )
+        with pytest.raises(TypeError):
+            await client.create_rerank(
+                model_name="rerank-v1",
+                query="python",
+                documents=["python"],
+                top_n=None,
+                request_name="test",
+                model_set="not-a-dict",
+            )
+
+
+@pytest.mark.parametrize("status", [201, 204, 401, 429, 503])
+async def test_openai_lister_probe_preserves_http_status(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    """无状态 Lister 的探活返回真实 HTTP 状态且不解析正文。"""
+    from src.kernel.llm.model_client import openai_client
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """记录离线请求并返回无需解析的文本。"""
+        requests.append(request)
+        return httpx.Response(status, text="ready")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    assert await openai_client.OpenAIModelLister().probe_models(
+        model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+        timeout=1.0,
+    ) == status
+    assert len(requests) == 1
+    assert requests[0].url.path == "/v1/models"
+
+
+@pytest.mark.parametrize("data", [None, {}, "invalid", 42])
+async def test_openai_listing_rejects_non_list_data(
+    monkeypatch: pytest.MonkeyPatch, data: Any,
+) -> None:
+    """完整清单拒绝所有非列表 data，避免误当作空结果。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client import openai_client
+
+    transport = httpx.MockTransport(Mock(return_value=httpx.Response(200, json={"data": data})))
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    with pytest.raises(LLMAPIError, match="invalid response"):
+        await openai_client.OpenAIChatClient().list_models(
+            model_set={"api_key": "offline-key", "base_url": "https://offline.invalid/v1"},
+            timeout=1.0,
+        )
+
+
+async def test_shared_http_probe_allows_anonymous_and_clips_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """匿名探活剥离认证头，保留查询配置并采用模型超时。"""
+    from src.kernel.llm.model_client import shared
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """检查匿名请求没有带入历史凭据。"""
+        requests.append(request)
+        assert "authorization" not in request.headers
+        assert request.headers["x-route"] == "offline"
+        assert request.url.params["scope"] == "test"
+        assert 0 < request.extensions["timeout"]["read"] <= 0.25
+        return httpx.Response(401, text="not-json")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(shared, "build_httpx_transport", Mock(return_value=transport))
+    assert await shared.probe_models_http({
+        "api_key": "", "base_url": "https://offline.invalid/v1", "timeout": 0.25,
+        "extra_params": {"trust_env": False, "headers": {
+            "aUtHoRiZaTiOn": "Bearer stale", "x-route": "offline",
+        }, "query": {"scope": "test"}},
+    }, 2.0) == 401
+    assert len(requests) == 1
+
+
+async def test_shared_models_http_external_client_stays_open() -> None:
+    """借用外部客户端时只关闭响应，并移除其默认认证头。"""
+    from src.kernel.llm.model_client import shared
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回匿名端点的空响应。"""
+        assert "authorization" not in request.headers
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer stale"},
+    ) as client:
+        status, payload, error = await shared.request_models_http(
+            "https://offline.invalid", "", 1.0, False, False,
+            client=client, allow_empty_api_key=True, parse_json=False,
+        )
+        assert (status, payload, error) == (204, None, None)
+        assert not client.is_closed
+
+
+@pytest.mark.parametrize("timeout", [True, False, 0, -1, float("nan"), float("inf"), "1"])
+async def test_shared_http_probe_rejects_invalid_model_timeout(timeout: Any) -> None:
+    """模型配置中的超时同样拒绝布尔、非数值和非有限值。"""
+    from src.kernel.llm.model_client import shared
+
+    with pytest.raises(ValueError, match="timeout"):
+        await shared.probe_models_http({
+            "base_url": "https://offline.invalid", "timeout": timeout,
+        }, 1.0)
+
+
+@pytest.mark.parametrize("created,expected", [
+    (True, None), (False, None), (1704067200, 1704067200),
+    (1704067200.5, None), ("2024-01-01T08:00:00+08:00", 1704067200),
+    ("2024-01-01T00:00:00Z", 1704067200), ("2024-01-01T00:00:00", 1704067200),
+    ("invalid", None),
+])
+def test_shared_model_info_normalizes_timestamp(created: Any, expected: int | None) -> None:
+    """条目构造统一过滤布尔时间并按 UTC 解释带时区和无时区时间。"""
+    from src.kernel.llm.model_client.shared import build_provider_model_info
+
+    info = build_provider_model_info({"id": "model", "created_at": created}, created_field="created_at")
+    assert info is not None and info.created_at == expected
+    assert build_provider_model_info({"created_at": created}) is None
+
+
+async def test_shared_listing_budget_uses_absolute_clipped_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """分页预算只创建一个截止时间，剩余时间随时钟推进递减并设下限。"""
+    from src.kernel.llm.model_client import shared
+
+    clock = Mock()
+    clock.time.side_effect = [100.0, 100.5, 103.0]
+    monkeypatch.setattr(shared.asyncio, "get_running_loop", Mock(return_value=clock))
+    budget = shared.ListingBudget(5.0, 2.0)
+    assert budget.deadline == 102.0 and budget.timeout == 2.0
+    assert budget.remaining() == 1.5
+    assert budget.remaining() == 0.001
+
+
+@pytest.mark.parametrize("cursor", [None, "", " ", 7, True, "seen"])
+def test_shared_cursor_rejects_invalid_and_repeated_values(cursor: Any) -> None:
+    """两端共享游标校验，非法或重复值不会污染已见集合。"""
+    from src.kernel.llm.exceptions import LLMAPIError
+    from src.kernel.llm.model_client.shared import advance_pagination_cursor
+
+    seen = {"seen"}
+    with pytest.raises(LLMAPIError, match="invalid pagination cursor"):
+        advance_pagination_cursor(cursor, seen)
+    assert seen == {"seen"}
+    assert advance_pagination_cursor("next", seen) == "next"
+    assert seen == {"seen", "next"}
+
+
+async def test_openai_owned_http_client_closes_when_sdk_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SDK 清理抛错时仍由外层生命周期回收独占 HTTP 资源。"""
+    from src.kernel.llm.model_client import openai_client
+
+    clients: list[httpx.AsyncClient] = []
+
+    class BrokenCloseSDK:
+        """请求成功但关闭失败的离线 SDK 替身。"""
+
+        def __init__(self, *, http_client: httpx.AsyncClient, **kwargs: Any) -> None:
+            """保存独占客户端供测试确认关闭状态。"""
+            clients.append(http_client)
+
+        async def get(self, path: str, *, cast_to: Any, options: dict[str, Any]) -> httpx.Response:
+            """验证首页使用原始 HTTP 响应。"""
+            assert path == "/models" and cast_to is httpx.Response
+            return httpx.Response(204)
+
+        async def close(self) -> None:
+            """模拟 SDK 清理失败。"""
+            raise RuntimeError("offline SDK close failure")
+
+    transport = httpx.MockTransport(Mock(return_value=httpx.Response(204)))
+    monkeypatch.setattr(openai_client, "build_httpx_transport", Mock(return_value=transport))
+    monkeypatch.setattr(openai_client, "AsyncOpenAI", BrokenCloseSDK)
+    with pytest.raises(RuntimeError, match="offline SDK close failure"):
+        await openai_client.OpenAIModelLister().probe_models(
+            model_set={"api_key": "offline-key", "base_url": "https://offline.invalid"},
+            timeout=1.0,
+        )
+    assert len(clients) == 1 and clients[0].is_closed

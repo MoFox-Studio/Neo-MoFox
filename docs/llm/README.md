@@ -20,6 +20,7 @@ LLM 模块是 Neo-MoFox 中用于与大语言模型交互的核心组件。它�
 kernel/llm/
 ├── __init__.py              # 公开 API 导出
 ├── types.py                 # 类型定义（ModelEntry, ModelSet, RequestType）
+├── lister.py                # 供应商默认传输配置的模型清单与预检入口
 ├── exceptions.py            # 标准化异常类 + classify_exception
 ├── roles.py                 # 消息角色枚举
 ├── request.py               # LLMRequest 门面 + 模型校验
@@ -42,6 +43,7 @@ kernel/llm/
 │   ├── base.py              # 客户端接口协议（Chat/Embedding/Rerank）
 │   ├── openai_client.py     # OpenAI 实现
 │   ├── anthropic_client.py  # Anthropic 实现
+│   ├── provider_probe.py    # 非生成探测与默认自有资源回收
 │   ├── registry.py          # 客户端注册表
 │   ├── shared.py            # 共享工具
 │   └── __init__.py
@@ -285,7 +287,9 @@ result = inspector.clear_snapshot()      # 清空数量 + 实例/缓冲版本
 - [Response](./response.md) - LLM 响应处理（含 reasoning 与 tool_call_compat）
 - [Monitor](./monitor.md) - 内存级指标收集和监控
 - [Payload Structure](./payload/README.md) - 消息负载系统（含 ReasoningText/Video/File）
-- [Model Client](./model_client/README.md) - 模型客户端实现（OpenAI + Anthropic + Responses）
+- [Model Client](./model_client/README.md) - 模型客户端实现（OpenAI + Anthropic + Responses + Gemini）
+- [模型列表公共能力](./model_client/model_listing.md) - 统一模型条目、registry 入口与启动测活边界
+- [GeminiChatClient](./model_client/gemini_client.md) - 原生 Developer API、配置、签名/工具回合与首期限制
 - [OpenAIResponsesClient 与内置 web_search](./model_client/responses_client.md) - Responses API 客户端与服务端内置工具配置
 - [Policy](./policy/README.md) - 负载均衡和重试策略（RoundRobin + LoadBalanced）
 

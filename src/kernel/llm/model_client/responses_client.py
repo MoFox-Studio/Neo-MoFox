@@ -25,20 +25,20 @@ OpenAI Responses API 模型客户端实现。
 
 from __future__ import annotations
 
-import inspect
+import contextlib
 import json
-from collections.abc import Mapping
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
 
 from src.kernel.llm.payload.tooling import LLMUsable
 
 from ..exceptions import LLMConfigurationError, LLMContentFilterError
 from ..payload import Image, LLMPayload, ReasoningText, Text, ToolCall, ToolResult
+from ..request_trace import provider_attempt, start_provider
 from ..roles import ROLE
 from ..token_counter import count_payload_tokens
 from ..tool_call_compat import build_tool_call_compat_prompt
 from .base import StreamEvent
-from ..request_trace import provider_attempt, start_provider
 from .openai_client import (
     OpenAIChatClient,
     _extract_usage_from_obj,
@@ -46,7 +46,7 @@ from .openai_client import (
     _image_to_data_url,
     _to_openai_tool,
 )
-from .shared import log_provider_request_body
+from .shared import extract_model_params, log_provider_request_body
 
 
 def _get_attr(data: Any, name: str, default: Any = None) -> Any:
@@ -342,6 +342,7 @@ def _merge_tools(
     seen: set[tuple[str, str]] = set()
 
     def dedup_key(tool: dict[str, Any]) -> tuple[str, str]:
+        """提取工具的 ``(type, name)`` 去重键。"""
         tool_type = str(tool.get("type") or "function")
         name = tool.get("name")
         if name is None:
@@ -450,6 +451,7 @@ def _responses_usage_to_dict(usage_obj: Any) -> dict[str, Any]:
             pass
 
     def coerce(value: Any) -> Any:
+        """将嵌套 usage 字段转为普通字典，保留原始标量值。"""
         if isinstance(value, dict):
             return value
         dump = getattr(value, "model_dump", None)
@@ -566,7 +568,7 @@ class OpenAIResponsesClient(OpenAIChatClient):
                 extra_headers,
                 extra_query,
                 explicit_body,
-            ) = self._extract_model_params(model_set)
+            ) = extract_model_params(model_set)
 
             client = self._get_client(
                 api_key=api_key,
@@ -727,10 +729,8 @@ class OpenAIResponsesClient(OpenAIChatClient):
                     force_ipv4=force_ipv4,
                 )
                 if stale is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         await stale.close()
-                    except Exception:
-                        pass
             raise
 
         trace.raw(resp)
@@ -859,8 +859,8 @@ class OpenAIResponsesClient(OpenAIChatClient):
 
 __all__ = [
     "OpenAIResponsesClient",
-    "_payloads_to_response_input",
     "_extract_response_output",
     "_extract_responses_usage",
     "_merge_tools",
+    "_payloads_to_response_input",
 ]

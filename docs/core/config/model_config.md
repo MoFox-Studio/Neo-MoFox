@@ -40,12 +40,11 @@ ModelConfig 管理 LLM 相关配置，包括 API 提供商、模型信息与任�
 
 ## ModelSet 构建细节
 
-在 get_task/get_model_set_by_name 中，extra_params 会合并：
+`get_task()` 和 `get_model_set_by_name()` 共用同一套模型条目构造逻辑。前者按任务列表顺序构造条目，使用任务的生成参数；后者只在 `temperature` 或 `max_tokens` 为 `None` 时分别使用 `0.7` 或 `800`，显式传入的 `0` 会保留。
 
-1. core_config.advanced.force_sync_http/trust_env
-2. model_info.extra_params
+每次构建 `ModelSet` 时只读取一次全局传输策略。每个条目先复制 `core_config.advanced` 中的 `force_sync_http` 和 `trust_env`，再用 `model_info.extra_params` 覆盖同名参数。合并成功后才调用一次 `get_api_key()`，因此合并失败不会推进密钥轮询。
 
-这样可保证全局请求策略自动下发到每个模型调用。
+`APIProviderSection.build_transport_entry()` 使用调用方传入的密钥快照和传输参数，不自行取密钥。查询供应商清单和仅检查供应商默认配置时，不附加模型级覆盖项，也不要求存在本地模型。
 
 ### extra_params HTTP 层特殊键
 
@@ -86,6 +85,10 @@ OpenAI 兼容客户端通过 `extra_params.reasoning_history_mode` 控制是否�
 | `all` | 无论是否携带 `tools` 都回传 | Kimi K2/K3 等强制保留历史思考的模型 |
 
 不配置时按 `on_tool` 处理；不需要针对它做特殊配置时，不写这个参数即可。
+
+为兼容已有配置，布尔值及 `deepseek` / `kimi` / `auto` 等旧字符串仍按原有真值语义
+决定是否回传：`False`、空字符串和 `None` 关闭，其余真值配置保留历史。
+旧配置仍仅在检测到思考模式或历史已有思考内容时回填；新增配置请优先使用上表的明确模式。
 
 ```toml
 # DeepSeek：仅在工具请求中回传思考历史（默认值，可不写）

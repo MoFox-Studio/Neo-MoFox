@@ -16,6 +16,7 @@ from .context import LLMContextManager, ReminderSourceSpec
 from .request import LLMRequest
 from .response import LLMResponse
 from .model_client import StreamEvent
+from .lister import list_provider_models, preflight_provider
 from .embedding_request import EmbeddingRequest
 from .embedding_response import EmbeddingResponse
 from .rerank_request import RerankRequest
@@ -66,6 +67,7 @@ from .exceptions import (
 	LLMError,
 	LLMContextError,
 	LLMConfigurationError,
+	LLMProviderUnavailableError,
 	LLMResponseConsumedError,
 	LLMRateLimitError,
 	LLMTimeoutError,
@@ -86,6 +88,8 @@ __all__ = [
 	"ReminderSourceSpec",
 	"LLMResponse",
 	"StreamEvent",
+	"list_provider_models",
+	"preflight_provider",
 	"EmbeddingResponse",
 	"RerankResponse",
 	"RerankItem",
@@ -131,6 +135,7 @@ __all__ = [
 	"LLMError",
 	"LLMContextError",
 	"LLMConfigurationError",
+	"LLMProviderUnavailableError",
 	"LLMResponseConsumedError",
 	"LLMRateLimitError",
 	"LLMTimeoutError",

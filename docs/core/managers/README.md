@@ -25,6 +25,7 @@
 - [stream_manager](./stream_manager.md): ChatStream 单例管理、消息持久化与 TTL 清理。
 - [tool_manager](./tool_manager.md): ToolUse、MCPManager、ToolManager 与工具历史缓存。
 
+
 ## 导出入口
 
 src/core/managers/__init__.py 统一导出：

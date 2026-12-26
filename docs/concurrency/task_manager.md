@@ -25,6 +25,45 @@ assert tm is tm2
 
 ---
 
+## 进程池执行与生命周期
+
+### to_process()
+
+`to_process()` 将可 pickle 的同步函数提交到 TaskManager 持有的进程池，适合 CPU 密集型工作。提交阶段与进程池重配使用同一生命周期锁，因此不会在取出 executor 后被并发关闭。
+
+```python
+result = await tm.to_process(cpu_bound_function, value, timeout=15.0)
+```
+
+- `timeout=None` 表示不限制等待时间；超时会抛出 `asyncio.TimeoutError`。
+- 函数及其参数必须可以被进程池 pickle。
+- 进程池由持有 TaskManager 的运行时统一关闭，不要在调用方直接关闭 executor。
+
+### configure_process_pool()
+
+重配流程先完整关闭当前活动代及所有登记中的旧代，再创建并发布新池。旧代关闭或新池构造失败时，不发布新进程数；活动池保持为空，下一次相同配置请求会重试未完成的关闭，而不是静默跳过。
+
+```python
+tm.configure_process_pool(process_workers=8)
+```
+
+### shutdown_process_pool()
+
+```python
+tm.shutdown_process_pool(
+    wait=False,
+    cancel_futures=True,
+    timeout=0.4,
+)
+```
+
+- 无参 `expected_pool` 的关闭会遍历当前活动池和所有关闭中的旧代，避免重配切换期间遗漏代际。
+- `wait=False` 会在共同截止时间内回收 worker 和 executor 管理线程；同一代正在进行 `wait=True` 时，后续 `wait=False` 可以升级为强制回收。
+- 关闭错误以 `ExceptionGroup("进程池关闭失败", ...)` 汇聚；失败代际会保留在内部状态，后续关闭或重配会重试。
+- `deadline` 可用于让多个管理器共享同一个绝对截止时间；它优先于 `timeout`。
+
+---
+
 ## 任务创建
 
 ### create_task()
