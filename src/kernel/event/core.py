@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -65,6 +66,22 @@ EventHandlerCallable = Callable[
 ]
 
 
+class TimeoutSource(str, Enum):
+    """订阅者超时配置来源。"""
+
+    SUBSCRIBER = "subscriber"
+    GLOBAL = "global"
+
+
+def _resolve_handler_name(handler: EventHandlerCallable) -> str:
+    """提取订阅者名称，优先使用显式标注的元数据。"""
+    for attr in ("__event_subscriber_name__", "subscriber_name"):
+        value = getattr(handler, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return getattr(handler, "__name__", None) or repr(handler)
+
+
 @dataclass(frozen=True)
 class _Subscriber:
     """订阅者元数据。
@@ -78,12 +95,36 @@ class _Subscriber:
             - ``None``：沿用全局 ``_event_handler_timeout_seconds``（默认 30s）。
             - ``> 0``：使用此秒数。
             - ``<= 0``：禁用超时保护（适用于可能长耗时的处理器，例如 agent 工具调用）。
+        name: 订阅者名称（用于日志定位，默认取回调的 ``__name__``）。
+        timeout_source: 超时配置来源（订阅者级覆盖或全局默认）。
     """
 
     handler: EventHandlerCallable
     priority: int
     order: int
     timeout: float | None = None
+    name: str = ""
+    timeout_source: TimeoutSource = TimeoutSource.GLOBAL
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            object.__setattr__(self, "name", _resolve_handler_name(self.handler))
+        if self.timeout is not None:
+            object.__setattr__(self, "timeout_source", TimeoutSource.SUBSCRIBER)
+
+
+def _resolve_timeout(sub: _Subscriber) -> tuple[float, str]:
+    """解析订阅者实际生效的超时时间及其配置来源说明。"""
+    if sub.timeout is not None:
+        timeout = float(sub.timeout)
+        if timeout > 0:
+            return timeout, f"订阅者级配置 (timeout={timeout:g}s)"
+        return timeout, f"订阅者级配置 (timeout={timeout:g}s，已禁用超时保护)"
+
+    timeout = float(_event_handler_timeout_seconds)
+    if timeout > 0:
+        return timeout, f"全局默认配置 (event_handler_timeout={timeout:g}s)"
+    return timeout, f"全局默认配置 (event_handler_timeout={timeout:g}s，已禁用超时保护)"
 
 class EventBus:
     """事件总线，用于发布/订阅模式。
@@ -120,6 +161,7 @@ class EventBus:
         handler: EventHandlerCallable,
         priority: int = 0,
         timeout: float | None = None,
+        name: str | None = None,
     ) -> Callable[[], None]:
         """订阅事件。
 
@@ -129,6 +171,7 @@ class EventBus:
             priority: 优先级，数值越大越先执行
             timeout: 该订阅者处理器的超时秒数；``None`` 沿用全局默认，
                 ``<= 0`` 禁用超时保护。适用于声明长耗时的处理器（如 agent 工具调用）。
+            name: 订阅者名称元数据，用于日志定位真实处理器；默认取处理器函数名。
 
         Returns:
             取消订阅函数，调用可移除此订阅
@@ -141,6 +184,11 @@ class EventBus:
         if not callable(handler):
             raise ValueError("处理器必须是可调用对象")
 
+        subscriber_name = name or _resolve_handler_name(handler)
+        timeout_source = (
+            TimeoutSource.SUBSCRIBER if timeout is not None else TimeoutSource.GLOBAL
+        )
+
         # 如果重复订阅同一个 handler，则更新 priority / timeout，保持最初 order 以稳定排序
         existing = self._subscribers[event_name].get(handler)
         if existing is None:
@@ -151,6 +199,8 @@ class EventBus:
                 priority=int(priority),
                 order=self._subscribe_order,
                 timeout=timeout,
+                name=subscriber_name,
+                timeout_source=timeout_source,
             )
         else:
             # 重复
@@ -159,15 +209,16 @@ class EventBus:
                 priority=int(priority),
                 order=existing.order,
                 timeout=timeout,
+                name=subscriber_name,
+                timeout_source=timeout_source,
             )
 
         self._subscribers[event_name][handler] = sub
         self._handler_subscriptions[handler].add(event_name)
 
-        handler_name = getattr(handler, "__name__", repr(handler))
         logger.debug(
-            f"已将 '{handler_name}' 订阅到事件 '{event_name}' "
-            f"(priority={priority}, timeout={timeout})"
+            f"已将 '{subscriber_name}' 订阅到事件 '{event_name}' "
+            f"(priority={priority}, timeout={timeout}, source={timeout_source.value})"
         )
 
         # 返回取消订阅函数
@@ -194,7 +245,7 @@ class EventBus:
 
         if handler not in self._subscribers[event_name]:
             logger.warning(
-                f"在事件 '{event_name}' 中未找到处理器 '{getattr(handler, '__name__', repr(handler))}'"
+                f"在事件 '{event_name}' 中未找到处理器 '{_resolve_handler_name(handler)}'"
             )
             return False
 
@@ -208,7 +259,7 @@ class EventBus:
             del self._handler_subscriptions[handler]
 
         logger.debug(
-            f"已将 '{getattr(handler, '__name__', repr(handler))}' 从事件 '{event_name}' 取消订阅"
+            f"已将 '{_resolve_handler_name(handler)}' 从事件 '{event_name}' 取消订阅"
         )
         return True
 
@@ -232,7 +283,7 @@ class EventBus:
                 count += 1
 
         logger.debug(
-            f"已将 '{getattr(handler, '__name__', repr(handler))}' 从 {count} 个事件取消订阅"
+            f"已将 '{_resolve_handler_name(handler)}' 从 {count} 个事件取消订阅"
         )
         return count
 
@@ -265,28 +316,37 @@ class EventBus:
         )
 
         # 过滤一下 log_output 事件，不然太吵了
-        if event_name != "log_output":
+        verbose_log = event_name != "log_output"
+        if verbose_log:
             logger.debug(
-                f"正在按顺序向 {len(subs)} 个处理器发布事件 '{event_name}'"
+                f"事件 '{event_name}' 执行开始: 订阅者={len(subs)}"
             )
 
         expected_keys = set(params.keys())
         current_params: EventParams = dict(params)
         last_decision: EventDecision = EventDecision.SUCCESS
+        started_at = time.perf_counter()
+        executed_count = 0
+        timeout_count = 0
+        error_count = 0
 
         for sub in subs:
-            handler = sub.handler
+            executed_count += 1
             try:
                 raw_result = await self._execute_handler(sub, event_name, dict(current_params))
             except asyncio.TimeoutError:
+                timeout_count += 1
+                timeout, timeout_source = _resolve_timeout(sub)
                 logger.warning(
-                    f"处理器 '{getattr(handler, '__name__', repr(handler))}' 在事件 '{event_name}' 中执行超时，已跳过"
+                    f"处理器 '{sub.name}' 在事件 '{event_name}' 中执行超时，已跳过 "
+                    f"(timeout={timeout:g}s, 来源: {timeout_source})"
                 )
                 last_decision = EventDecision.PASS
                 continue
             except Exception as e:
+                error_count += 1
                 logger.error(
-                    f"处理器 '{getattr(handler, '__name__', repr(handler))}' 在事件 "
+                    f"处理器 '{sub.name}' 在事件 "
                     f"'{event_name}' 中失败: {e}",
                     exc_info=e,
                 )
@@ -297,7 +357,7 @@ class EventBus:
                 raw_result,
                 current_params=current_params,
                 expected_keys=expected_keys,
-                handler_name=getattr(handler, "__name__", repr(handler)),
+                handler_name=sub.name,
             )
             last_decision = decision
 
@@ -308,6 +368,14 @@ class EventBus:
 
             if decision == EventDecision.STOP:
                 break
+
+        if verbose_log:
+            elapsed_ms = (time.perf_counter() - started_at) * 1000
+            logger.debug(
+                f"事件 '{event_name}' 执行结束: 决策={last_decision.value}, "
+                f"耗时={elapsed_ms:.2f}ms, 订阅者={len(subs)}, "
+                f"已执行={executed_count}, 超时={timeout_count}, 失败={error_count}"
+            )
 
         return (last_decision, current_params)
 
@@ -368,11 +436,7 @@ class EventBus:
         """
         result = sub.handler(event_name, params)
         if inspect.isawaitable(result):
-            timeout = (
-                sub.timeout
-                if sub.timeout is not None
-                else _event_handler_timeout_seconds
-            )
+            timeout, _ = _resolve_timeout(sub)
             if timeout > 0:
                 return await asyncio.wait_for(
                     result,

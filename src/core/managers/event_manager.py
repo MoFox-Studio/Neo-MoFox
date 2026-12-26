@@ -216,6 +216,7 @@ class EventManager:
                 self._make_safe_wrapper(handler, signature),
                 priority=handler.weight,
                 timeout=handler.timeout,
+                name=signature,
             )
             wrappers.append(unsubscribe)
 
@@ -276,6 +277,7 @@ class EventManager:
                     event_name,
                     wrapper,
                     priority=priority,
+                    name=f"temporary:{getattr(handle_func, '__name__', temporary_id)}",
                 )
                 wrappers.append(unsubscribe)
 
