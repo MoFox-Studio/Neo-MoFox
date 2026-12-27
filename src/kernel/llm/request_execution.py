@@ -7,12 +7,18 @@ payload 归一化、策略驱动的模型选择、上下文预处理、provider 
 三个 LLM 生命周期事件（``BEFORE_LLM_REQUEST``、``AFTER_LLM_REQUEST``、
 ``ON_LLM_REQUEST_FAILED``）的发布会捕获事件管理器返回的 ``final_params``，
 并将其中可变字段回写至本次请求执行流程，从而允许事件订阅者在调用前修改
-请求体、流式开关与工具集，在调用后修改消息文本、思考块与工具调用。
+请求体、流式开关、工具集与本次尝试的 ``extra_params``，在调用后修改消息
+文本、思考块与工具调用。所有生命周期事件共享请求/模型上下文参数（包括
+``model`` 脱敏快照、``extra_params``、``model_index``、``api_provider``、
+``client_type``、``request_type``、``logical_request_id``、``retry_count``、
+``timeout`` 与 ``meta_data``），订阅者可通过 ``meta_data["stream_id"]`` 识别
+请求所属聊天流。
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
 from collections.abc import Callable
 from typing import Any, TYPE_CHECKING
@@ -128,6 +134,54 @@ def split_reasoning_result(
     return reasoning_result, None
 
 
+def _public_model_config(model: dict[str, Any]) -> dict[str, Any]:
+    """返回可交给事件订阅者观察的模型配置副本（移除凭据字段）。"""
+    snapshot = copy.deepcopy(model)
+    snapshot.pop("api_key", None)
+    return snapshot
+
+
+def build_llm_event_params(
+    request: LLMRequest,
+    model: dict[str, Any],
+    *,
+    model_identifier: str,
+    step: Any,
+    logical: Any,
+    retry_count: int,
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构造各 LLM 生命周期事件共享的基础参数。
+
+    ``model`` 是脱敏后的独立只读配置快照；``extra_params`` 是本次调用实际使用
+    的可变字典，订阅者修改后由调用方写回本次尝试的模型配置。
+    """
+    effective_extra = (
+        extra_params
+        if extra_params is not None
+        else copy.deepcopy(model.get("extra_params") or {})
+    )
+    model_snapshot = _public_model_config(model)
+    # ``model`` 只是独立只读快照，不共享 ``extra_params`` 对象，避免两处别名。
+    request_type = request.request_type
+    return {
+        "request_name": request.request_name,
+        "model_identifier": model_identifier,
+        "model": model_snapshot,
+        "extra_params": effective_extra,
+        "model_index": step.meta.get("model_index", 0) if step.meta else 0,
+        "api_provider": model.get("api_provider"),
+        "client_type": model.get("client_type"),
+        "request_type": (
+            request_type.value if hasattr(request_type, "value") else str(request_type)
+        ),
+        "logical_request_id": logical.id,
+        "retry_count": retry_count,
+        "timeout": model.get("timeout"),
+        "meta_data": request.meta_data,
+    }
+
+
 async def execute_request(
     request: LLMRequest,
     *,
@@ -171,7 +225,10 @@ async def execute_request(
 
     while step.model is not None:
         # 每次循环都是一次具体的 provider 调用尝试，由当前重试策略会话决定。
-        model = validate_model_entry(step.model)
+        # 复制为本次尝试独立的模型配置：事件订阅者改写 extra_params 时只影响本次
+        # 调用，不污染共享的 model_set / 全局配置，也不跨聊天流泄漏。
+        model = dict(validate_model_entry(step.model))
+        model["extra_params"] = copy.deepcopy(model.get("extra_params") or {})
         actual_stream = stream or bool(model.get("force_stream_mode", False))
         model_identifier = model.get("model_identifier")
         if not isinstance(model_identifier, str) or not model_identifier:
@@ -212,24 +269,36 @@ async def execute_request(
                 timeout_seconds = model.get("timeout")
 
                 # 触发大模型请求前事件
-                # 事件订阅者可以修改 payloads、stream、tools 三个字段，
-                # 修改后的值会回写到本次 provider 调用。
+                # 事件订阅者可以修改 payloads、stream、tools、extra_params 字段，
+                # 修改后的值会回写到本次 provider 调用；extra_params 仅作用于本次尝试。
                 try:
                     from src.core.components.types import EventType
                     from src.kernel.event import get_event_bus
 
                     event_bus = get_event_bus()
                     if event_bus.get_subscribers(EventType.BEFORE_LLM_REQUEST):
-                        _, final_params = await event_bus.publish(
-                            EventType.BEFORE_LLM_REQUEST,
+                        before_params = build_llm_event_params(
+                            request,
+                            model,
+                            model_identifier=model_identifier,
+                            step=step,
+                            logical=logical,
+                            retry_count=retry_count,
+                            extra_params=model["extra_params"],
+                        )
+                        before_params.update(
                             {
-                                "request_name": request.request_name,
-                                "model_identifier": model_identifier,
                                 "stream": actual_stream,
                                 "tools": list(tools),
                                 "payloads": list(trimmed_payloads),
-                                "meta_data": request.meta_data,
-                            },
+                                "tool_call_compat": bool(
+                                    model.get("tool_call_compat", False)
+                                ),
+                            }
+                        )
+                        _, final_params = await event_bus.publish(
+                            EventType.BEFORE_LLM_REQUEST,
+                            before_params,
                         )
                         # 回写事件订阅者修改后的参数
                         final_payloads = final_params.get("payloads")
@@ -241,6 +310,10 @@ async def execute_request(
                         final_stream = final_params.get("stream")
                         if isinstance(final_stream, bool):
                             actual_stream = final_stream
+                        # 仅回写顶层的 extra_params；params["model"] 是只读快照。
+                        final_extra = final_params.get("extra_params")
+                        if isinstance(final_extra, dict):
+                            model["extra_params"] = copy.deepcopy(final_extra)
                 except Exception:
                     # 事件触发失败不中断 LLM 请求，静默降级
                     pass
@@ -344,11 +417,28 @@ async def execute_request(
                             error=error)
                     if success:
                         session.record_success(latency=latency)
-                    params = {"request_name": request.request_name, "model_identifier": model_identifier,
-                        "stream": True, "success": success, "phase": phase, "terminal": True,
-                        "error": error, "error_type": type(error).__name__ if error else None,
-                        "error_message": str(error) if error else "", "usage": final_usage,
-                        "latency": latency, "retry_count": retry_count, "meta_data": request.meta_data}
+                    params = build_llm_event_params(
+                        request,
+                        model,
+                        model_identifier=model_identifier,
+                        step=step,
+                        logical=logical,
+                        retry_count=retry_count,
+                    )
+                    params.update(
+                        {
+                            "stream": True,
+                            "success": success,
+                            "phase": phase,
+                            "terminal": True,
+                            "error": error,
+                            "error_type": type(error).__name__ if error else None,
+                            "error_message": str(error) if error else "",
+                            "usage": final_usage,
+                            "latency": latency,
+                            "payloads": list(trimmed_payloads),
+                        }
+                    )
                     try:
                         bus = get_event_bus()
                         if error is not None and phase == "failed":
@@ -411,24 +501,35 @@ async def execute_request(
 
                 event_bus = get_event_bus()
                 if event_bus.get_subscribers(EventType.AFTER_LLM_REQUEST):
-                    _, final_params = await event_bus.publish(
-                        EventType.AFTER_LLM_REQUEST,
+                    after_params = build_llm_event_params(
+                        request,
+                        model,
+                        model_identifier=model_identifier,
+                        step=step,
+                        logical=logical,
+                        retry_count=retry_count,
+                    )
+                    after_params.update(
                         {
-                            "request_name": request.request_name,
-                            "model_identifier": model_identifier,
                             "stream": actual_stream,
                             "success": True,  # Legacy opened-stage compatibility, not final success.
                             "phase": "opened" if actual_stream else "completed",
                             "terminal": not actual_stream,
                             "latency": timer.elapsed,
-                            "retry_count": retry_count,
                             "message": message,
                             "reasoning_content": reasoning_text,
                             "reasoning_parts": reasoning_parts,
                             "tool_calls": list(resp.call_list or []),
                             "usage": usage,
-                            "meta_data": request.meta_data,
-                        },
+                            "payloads": list(trimmed_payloads),
+                            "tools": list(tools),
+                            "stop_reason": resp.stop_reason,
+                            "provider_state": resp.provider_state,
+                        }
+                    )
+                    _, final_params = await event_bus.publish(
+                        EventType.AFTER_LLM_REQUEST,
+                        after_params,
                     )
                     # 回写事件订阅者修改后的响应内容
                     final_message = final_params.get("message")
@@ -500,21 +601,33 @@ async def execute_request(
 
                 event_bus = get_event_bus()
                 if event_bus.get_subscribers(EventType.ON_LLM_REQUEST_FAILED):
-                    _, final_params = await event_bus.publish(
-                        EventType.ON_LLM_REQUEST_FAILED,
+                    failed_params = build_llm_event_params(
+                        request,
+                        model,
+                        model_identifier=model_identifier,
+                        step=step,
+                        logical=logical,
+                        retry_count=retry_count,
+                    )
+                    failed_params.update(
                         {
-                            "request_name": request.request_name,
-                            "model_identifier": model_identifier,
                             "payloads": list(trimmed_payloads),
                             "tools": list(tools),
                             "stream": actual_stream,
                             "error": classified_error,
                             "error_type": type(classified_error).__name__,
                             "error_message": str(classified_error),
-                            "retry_count": retry_count,
+                            "error_code": getattr(classified_error, "error_code", None),
+                            "status_code": getattr(classified_error, "status_code", None),
+                            "retry_after": getattr(classified_error, "retry_after", None),
+                            "retryable": retry_decision.retryable,
+                            "retry_reason": retry_decision.reason,
                             "latency": timer.elapsed,
-                            "meta_data": request.meta_data,
-                        },
+                        }
+                    )
+                    _, final_params = await event_bus.publish(
+                        EventType.ON_LLM_REQUEST_FAILED,
+                        failed_params,
                     )
                     # 回写事件订阅者修改后的错误信息
                     final_error = final_params.get("error")

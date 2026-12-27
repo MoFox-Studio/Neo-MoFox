@@ -743,7 +743,7 @@ chatter 通过 `create_request(with_reminder=...)` 调用时会**自动同时拾
 除 `BEFORE_MESSAGE_RECEIVED`（7.1）与 `ON_PROMPT_BUILD`（8.10）外，新版本还提供了以下可订阅事件（全部位于 `src.core.components.types.EventType`）：
 
 - 消息与通知：`ON_MESSAGE_RECEIVED`、`ON_MESSAGE_SENT` / `AFTER_MESSAGE_SENT`、`ON_NOTICE_RECEIVED`、`ON_RECEIVED_OTHER_MESSAGE`、`ON_INTERNAL_CONTEXT_REQUESTED`。
-- LLM 请求生命周期：`BEFORE_LLM_REQUEST`（可在请求发出前改写 `payloads` / `stream` / `tools`，修改会回写本次请求）、`AFTER_LLM_REQUEST`、`ON_LLM_REQUEST_FAILED`。
+- LLM 请求生命周期：`BEFORE_LLM_REQUEST`（可在请求发出前改写 `payloads` / `stream` / `tools` / `extra_params`，修改会回写本次尝试；`extra_params` 仅影响当前请求尝试，不污染共享模型配置）、`AFTER_LLM_REQUEST`、`ON_LLM_REQUEST_FAILED`。这些事件均携带 `model`（脱敏配置快照）、`extra_params`、`model_index`、`api_provider`、`client_type`、`request_type`、`logical_request_id`、`retry_count`、`timeout`、`meta_data` 等上下文；需要按聊天流定制参数时可读取 `meta_data["stream_id"]` 后修改 `extra_params`（例如按流调整 `temperature` 或 `extra_params.headers`）。
 - 组件筛选：`BEFORE_ACTION_FILTER` / `BEFORE_AGENT_FILTER` / `BEFORE_TOOL_FILTER`（在各管理器执行筛选前发布，处理器可修改 `component_classes` 控制最终组件类型）。
 - 调用生命周期：`BEFORE_TOOL_CALL` / `AFTER_TOOL_CALL` / `ON_TOOL_CALL_FAILED`、`BEFORE_ACTION_CALL` / `AFTER_ACTION_CALL` / `ON_ACTION_CALL_FAILED`、`BEFORE_COMMAND_EXECUTE` / `AFTER_COMMAND_EXECUTE` / `ON_COMMAND_EXECUTE_FAILED`。
 - 媒体识别：`ON_MEDIA_RECOGNIZE`（媒体落盘入库后触发，参数含 `media_hash` / `media_type` / `engine` / `base64_data` / `stream_id` / `description`，处理器可回写 `description` 或设置 `skip_engine` / `engine_processed`；`engine` 取值见 `MediaEngine`：`vlm` / `asr` / `video`）。

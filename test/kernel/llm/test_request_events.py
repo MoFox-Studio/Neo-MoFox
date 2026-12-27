@@ -47,6 +47,7 @@ class _SuccessClient:
         self.received_payloads: list[LLMPayload] | None = None
         self.received_tools: list[Any] | None = None
         self.received_stream: bool | None = None
+        self.received_model: dict[str, Any] | None = None
 
     async def create(
         self,
@@ -61,6 +62,7 @@ class _SuccessClient:
         self.received_payloads = list(payloads)
         self.received_tools = list(tools)
         self.received_stream = stream
+        self.received_model = model_set
         return "Hello world!", None, None
 
 
@@ -459,3 +461,152 @@ async def test_on_llm_request_failed_can_modify_error() -> None:
 
     with pytest.raises(RuntimeError, match="custom wrapped error"):
         await req.send(stream=False)
+
+
+@pytest.mark.asyncio
+async def test_before_llm_request_exposes_routing_and_model_fields() -> None:
+    """BEFORE 事件应携带识别聊天流与模型所需的基础字段。"""
+
+    received: list[dict[str, Any]] = []
+
+    async def handler(event_name: str, params: dict[str, Any]) -> tuple[EventDecision, dict[str, Any]]:
+        received.append(dict(params))
+        return EventDecision.SUCCESS, params
+
+    bus = get_event_bus()
+    bus.subscribe(EventType.BEFORE_LLM_REQUEST, handler)
+
+    req = LLMRequest(
+        [_model("gpt-4")],
+        request_name="route_req",
+        meta_data={"stream_id": "stream-123"},
+        payloads=[LLMPayload(ROLE.USER, Text("Hi"))],
+        policy=RoundRobinPolicy(),
+        clients=ModelClientRegistry(openai=_SuccessClient()),
+    )
+
+    await req.send(stream=False)
+
+    params = received[0]
+    assert params["meta_data"]["stream_id"] == "stream-123"
+    assert params["model"]["model_identifier"] == "gpt-4"
+    assert "api_key" not in params["model"]
+    assert params["extra_params"] == {}
+    assert params["model_index"] == 0
+    assert params["api_provider"] == "OpenAI"
+    assert params["client_type"] == "openai"
+    assert params["request_type"] == "completions"
+    assert isinstance(params["logical_request_id"], str)
+    assert params["timeout"] == 5
+    assert "tool_call_compat" in params
+
+
+@pytest.mark.asyncio
+async def test_before_llm_request_can_modify_extra_params_for_stream_only() -> None:
+    """订阅者可按 stream_id 修改本次尝试的 extra_params，且不污染共享配置。"""
+
+    shared = _model("gpt-4")
+    shared["extra_params"] = {"temperature": 0.1}
+
+    async def handler(event_name: str, params: dict[str, Any]) -> tuple[EventDecision, dict[str, Any]]:
+        if params["meta_data"].get("stream_id") == "stream-a":
+            params["extra_params"]["temperature"] = 0.9
+            params["extra_params"]["enable_thinking"] = True
+        return EventDecision.SUCCESS, params
+
+    bus = get_event_bus()
+    bus.subscribe(EventType.BEFORE_LLM_REQUEST, handler)
+
+    client = _SuccessClient()
+    req = LLMRequest(
+        [shared],
+        request_name="override_req",
+        meta_data={"stream_id": "stream-a"},
+        payloads=[LLMPayload(ROLE.USER, Text("Hi"))],
+        policy=RoundRobinPolicy(),
+        clients=ModelClientRegistry(openai=client),
+    )
+
+    await req.send(stream=False)
+
+    assert client.received_model is not None
+    assert client.received_model["extra_params"] == {
+        "temperature": 0.9,
+        "enable_thinking": True,
+    }
+    # 原始共享模型配置不被本次请求改写。
+    assert shared["extra_params"] == {"temperature": 0.1}
+
+
+@pytest.mark.asyncio
+async def test_after_llm_request_exposes_extended_fields() -> None:
+    """AFTER 事件应包含请求上下文、模型配置、payloads 与停止原因等字段。"""
+
+    received: list[dict[str, Any]] = []
+
+    async def handler(event_name: str, params: dict[str, Any]) -> tuple[EventDecision, dict[str, Any]]:
+        received.append(dict(params))
+        return EventDecision.SUCCESS, params
+
+    bus = get_event_bus()
+    bus.subscribe(EventType.AFTER_LLM_REQUEST, handler)
+
+    req = LLMRequest(
+        [_model("gpt-4")],
+        request_name="after_req",
+        payloads=[LLMPayload(ROLE.USER, Text("Hi"))],
+        policy=RoundRobinPolicy(),
+        clients=ModelClientRegistry(openai=_SuccessClient()),
+    )
+
+    await req.send(stream=False)
+
+    params = received[0]
+    assert params["model"]["model_identifier"] == "gpt-4"
+    assert "api_key" not in params["model"]
+    assert params["extra_params"] == {}
+    assert params["model_index"] == 0
+    assert params["request_type"] == "completions"
+    assert params["payloads"] is not None
+    assert len(params["payloads"]) == 1
+    assert "stop_reason" in params
+    assert "provider_state" in params
+    assert params["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_on_llm_request_failed_exposes_retry_decision_fields() -> None:
+    """失败事件应携带模型信息与重试决策字段。"""
+
+    received: list[dict[str, Any]] = []
+
+    async def handler(event_name: str, params: dict[str, Any]) -> tuple[EventDecision, dict[str, Any]]:
+        received.append(dict(params))
+        return EventDecision.SUCCESS, params
+
+    bus = get_event_bus()
+    bus.subscribe(EventType.ON_LLM_REQUEST_FAILED, handler)
+
+    req = LLMRequest(
+        [_model("gpt-4", max_retry=0)],
+        request_name="fail_fields_req",
+        meta_data={"stream_id": "stream-fail"},
+        payloads=[LLMPayload(ROLE.USER, Text("Hi"))],
+        policy=RoundRobinPolicy(),
+        clients=ModelClientRegistry(openai=_FailingClient()),
+    )
+
+    with pytest.raises(Exception):
+        await req.send(stream=False)
+
+    params = received[0]
+    assert params["meta_data"]["stream_id"] == "stream-fail"
+    assert params["model"]["model_identifier"] == "gpt-4"
+    assert "api_key" not in params["model"]
+    assert params["model_index"] == 0
+    assert params["request_type"] == "completions"
+    assert params["retryable"] is False
+    assert params["retry_reason"] == "unknown_error"
+    assert "status_code" in params
+    assert "retry_after" in params
+    assert "error_code" in params
