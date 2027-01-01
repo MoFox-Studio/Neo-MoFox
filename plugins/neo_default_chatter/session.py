@@ -39,7 +39,7 @@ from .utils.tool_flow import (
 )
 
 if TYPE_CHECKING:
-    from src.app.plugin_system.base import BasePlugin
+    from src.app.plugin_system.base import BaseChatter, BasePlugin
 
 #: 模块级日志记录器。
 #:
@@ -196,15 +196,22 @@ class ConversationSession:
     产出 ``Wait / Success / Failure / Stop``，并接收 ``WaitResumeEvent`` 恢复事件。
     """
 
-    def __init__(self, stream_id: str, plugin: "BasePlugin") -> None:
+    def __init__(
+        self, stream_id: str, plugin: "BasePlugin", chatter: "BaseChatter | None" = None
+    ) -> None:
         """初始化会话。
 
         Args:
             stream_id: 目标聊天流 ID。
             plugin: NFC 插件实例（用于读取 :class:`NeoChatterConfig`）。
+            chatter: 可选的宿主聊天器实例，用于保留第三方聊天器身份。
         """
         self.stream_id = stream_id
         self.plugin = plugin
+        if chatter is not None:
+            from .components.event_handlers.defaults._runtime_helper import register_runtime
+
+            register_runtime(stream_id, chatter)
         self._config: NeoChatterConfig | None = (
             plugin.config if isinstance(plugin.config, NeoChatterConfig) else None
         )

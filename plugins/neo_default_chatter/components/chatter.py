@@ -61,7 +61,9 @@ class NeoChatter(BaseChatter):
         # 1) 构造 Service 与会话实例；会话自包含、不持有 chatter 引用，
         #    因此本 chatter 实例即便被销毁，会话仍可由第三方插件继续驱动
         service = NeoChatterService(self.plugin)
-        session = service.create_session(stream_id=self.stream_id, plugin=self.plugin)
+        session = service.create_session(
+            stream_id=self.stream_id, plugin=self.plugin, chatter=self
+        )
 
         # 2) 拿到会话生成器；resume 初始为 None，对应「首轮尚未收到任何恢复事件」
         runner = session.execute()

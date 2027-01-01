@@ -10,7 +10,7 @@ from src.app.plugin_system.base import BaseService
 from ..session import ConversationSession
 
 if TYPE_CHECKING:
-    from src.app.plugin_system.base import BasePlugin
+    from src.app.plugin_system.base import BaseChatter, BasePlugin
 
 logger = get_logger("neo_default_chatter")
 
@@ -34,6 +34,7 @@ class NeoChatterService(BaseService):
         *,
         stream_id: str,
         plugin: "BasePlugin | None" = None,
+        chatter: "BaseChatter | None" = None,
     ) -> ConversationSession:
         """创建一个由 NFC 主会话逻辑驱动的会话。
 
@@ -41,10 +42,12 @@ class NeoChatterService(BaseService):
             stream_id: 目标聊天流 ID。
             plugin: 可选插件实例；为 None 时回退到本 Service 所属的 NFC 插件实例。
                 会话读取 :class:`NeoChatterConfig` 与构造私有 chatter 时使用该插件。
+            chatter: 可选的宿主聊天器实例。提供后，会话内 Action 筛选、消息发送等
+                BaseChatter 辅助操作复用该实例，保留调用方的聊天器身份和上下文。
 
         Returns:
             ConversationSession: 可直接 ``async for`` 驱动的会话对象，
             产出 ``Wait / Success / Failure / Stop``，接收 ``WaitResumeEvent``。
         """
         owner = plugin or self.plugin
-        return ConversationSession(stream_id=stream_id, plugin=owner)
+        return ConversationSession(stream_id=stream_id, plugin=owner, chatter=chatter)

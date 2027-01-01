@@ -10,12 +10,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.app.plugin_system.base import BasePlugin
+    from src.app.plugin_system.base import BaseChatter, BasePlugin
 
     from ...chatter import NeoChatter
 
-#: stream_id -> NeoChatter 实例。NeoChatter 在首次访问时按需构造。
-_RUNTIME_CACHE: dict[str, "NeoChatter"] = {}
+#: stream_id -> 宿主 Chatter 实例。未显式提供宿主时按需构造 NeoChatter。
+_RUNTIME_CACHE: dict[str, "BaseChatter"] = {}
+
+
+def register_runtime(stream_id: str, chatter: "BaseChatter") -> None:
+    """登记会话的宿主聊天器，使后续默认 handler 复用其完整身份。"""
+    _RUNTIME_CACHE[stream_id] = chatter
 
 
 def get_runtime(stream_id: str, plugin: "BasePlugin"):
