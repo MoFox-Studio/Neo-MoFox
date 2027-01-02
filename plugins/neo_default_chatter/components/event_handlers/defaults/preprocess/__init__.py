@@ -14,6 +14,7 @@ handler 不同，这三个是 NDFC 自带的具体预处理策略（weight>0）�
 第三方可用更高 weight 先执行来替换或协作；也可直接 ``STOP`` 完全旁路这三个。
 """
 
+from .platform_filter import preprocess_enabled_for_platform
 from .private_chat_bypass import PrivateChatBypassHandler
 from .probability_bypass import ProbabilityBypassHandler
 from .sub_agent_decision import SubAgentDecisionHandler
@@ -22,4 +23,5 @@ __all__ = [
     "PrivateChatBypassHandler",
     "ProbabilityBypassHandler",
     "SubAgentDecisionHandler",
+    "preprocess_enabled_for_platform",
 ]

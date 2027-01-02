@@ -89,6 +89,14 @@ class NeoChatterConfig(BaseConfig):
                 tag="ai",
                 hint="关闭后所有消息都会落入 sub_agent 处理器判定。",
             )
+            platforms: dict[str, bool] = Field(
+                default_factory=dict,
+                description="按平台控制概率直通处理器是否启用；键为平台名，值为是否启用。未列出的平台默认启用。",
+                label="生效平台",
+                input_type="json",
+                hint='例如 {"vtb_live": true, "qq": false}；留空表示所有平台启用',
+                tag="ai",
+            )
             base_bypass_probability: float = Field(
                 default=0.1,
                 description="本地概率直通的基础放行概率，每轮 tick 的起始概率。",
@@ -133,6 +141,14 @@ class NeoChatterConfig(BaseConfig):
                 label="启用 SubAgent 判定",
                 tag="ai",
                 hint="关闭后，概率直通门未命中时也会直接放行给主 chatter。",
+            )
+            platforms: dict[str, bool] = Field(
+                default_factory=dict,
+                description="按平台控制 sub_agent 判定处理器是否启用；键为平台名，值为是否启用。未列出的平台默认启用。",
+                label="生效平台",
+                input_type="json",
+                hint='例如 {"vtb_live": true, "qq": false}；留空表示所有平台启用',
+                tag="ai",
             )
             task_name: str = Field(
                 default="sub_actor",

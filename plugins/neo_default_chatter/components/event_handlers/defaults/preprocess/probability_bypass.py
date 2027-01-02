@@ -23,6 +23,7 @@ from src.kernel.event import EventDecision
 
 from ....config import NeoChatterConfig
 from .....utils.event_publisher import NdfcEvent
+from .platform_filter import preprocess_enabled_for_platform
 
 logger = get_logger("neo_default_chatter.preprocess.probability_bypass")
 
@@ -74,6 +75,8 @@ class ProbabilityBypassHandler(BaseEventHandler):
         """
         cfg = self._get_bypass_config(params)
         if cfg is None or not bool(cfg.enabled):
+            return EventDecision.SUCCESS, params
+        if not preprocess_enabled_for_platform(getattr(cfg, "platforms", None), params.get("chat_stream")):
             return EventDecision.SUCCESS, params
 
         unreads = self._extract_unreads(params)

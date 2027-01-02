@@ -34,6 +34,7 @@ from src.kernel.event import EventDecision
 from ....config import NeoChatterConfig
 from .....utils.event_publisher import NdfcEvent
 from .....utils.prompt_builder import NeoChatterPromptBuilder
+from .platform_filter import preprocess_enabled_for_platform
 
 logger = get_logger("neo_default_chatter.preprocess.sub_agent")
 
@@ -84,6 +85,8 @@ class SubAgentDecisionHandler(BaseEventHandler):
         """
         cfg = self._get_sub_agent_config(params)
         if cfg is None or not bool(cfg.enabled):
+            return EventDecision.SUCCESS, params
+        if not preprocess_enabled_for_platform(getattr(cfg, "platforms", None), params.get("chat_stream")):
             return EventDecision.SUCCESS, params
 
         # 上游处理器已放行（proceed=True）则不再判定，保持放行
